@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.23
+
+- 可以列出已经解析文件里的通配符 import。Java 的 `import 包.*` 和 `import static 类型.*` 都会列出，并标出是不是 static。Python 的 `from 模块 import *` 也列出。具体名字的 import、没写模块名的相对星号，以及解析失败的文件，都不列入。
+
 ## 0.1.22
 
 - 可以提示已解析 Java 包之间的 import 环。只使用源码里的 package 和 import。通配符 import 的目标就是那个包。索引里没有声明的包、没写 package 的文件，以及解析失败的文件，都不参与。这是提示，不是类型继承环。

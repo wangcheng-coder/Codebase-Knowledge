@@ -132,6 +132,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def package_cycles(scan_id: str):
         return get_index(scan_id).package_cycles()
 
+    @app.get("/api/scans/{scan_id}/wildcard-imports")
+    def wildcard_imports(scan_id: str):
+        return get_index(scan_id).wildcard_imports()
+
     @app.get("/api/scans/{scan_id}/outline")
     def module_outline(scan_id: str):
         return {"markdown": outline(get_index(scan_id))}

@@ -384,10 +384,19 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
     if not isinstance(package_name, str) or not package_name:
         package_name = None
     package_deps: list[str] = []
+    wildcard_imports: list[dict] = []
     for imp in tree.imports or []:
         target = getattr(imp, "path", None)
         if isinstance(target, str) and target:
             relations.append(_rel(path, path, "imports", target, _line(imp), "exact"))
+            if getattr(imp, "wildcard", False):
+                wildcard_imports.append(
+                    {
+                        "target": target,
+                        "line": _line(imp),
+                        "static": bool(getattr(imp, "static", False)),
+                    }
+                )
             if getattr(imp, "wildcard", False):
                 dep = target
             elif "." in target:
@@ -433,6 +442,7 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
         "relations": relations,
         "package": package_name,
         "package_deps": package_deps,
+        "wildcard_imports": wildcard_imports,
     }, []
 
 
@@ -554,6 +564,16 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
         return {"path": path, "parsed": False, "types": [], "relations": []}, [ParseIssue(path, message).to_dict()]
     types = []
     relations = []
+    wildcard_imports = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if not any(alias.name == "*" for alias in (node.names or [])):
+            continue
+        module = node.module or ""
+        if not module:
+            continue
+        wildcard_imports.append({"target": module, "line": node.lineno, "static": False})
     for node in [item for item in ast.walk(tree) if isinstance(item, ast.ClassDef)]:
         annotations = []
         for decorator in node.decorator_list:
@@ -600,7 +620,13 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
         })
         for name in extended:
             relations.append(_rel(path, node.name, "extends", name, node.lineno, "exact"))
-    return {"path": path, "parsed": True, "types": types, "relations": relations}, []
+    return {
+        "path": path,
+        "parsed": True,
+        "types": types,
+        "relations": relations,
+        "wildcard_imports": wildcard_imports,
+    }, []
 
 
 def _symbol(kind: str, name: str, owner: str | None, path: str, line: int | None) -> dict:
@@ -851,6 +877,28 @@ class CodeIndex:
             walk(node, [])
         found.sort(key=lambda row: tuple(row["packages"]))
         return found
+
+    def wildcard_imports(self) -> list[dict]:
+        """列出已经解析文件里的通配符 import。解析失败的文件不补。"""
+        rows = []
+        for file in self.files:
+            if not file.get("parsed"):
+                continue
+            for item in file.get("wildcard_imports") or []:
+                target = item.get("target")
+                if not isinstance(target, str) or not target:
+                    continue
+                rows.append(
+                    {
+                        "path": file["path"],
+                        "target": target,
+                        "line": item.get("line"),
+                        "static": bool(item.get("static")),
+                        "status": "exact",
+                    }
+                )
+        rows.sort(key=lambda row: (row["path"], row["line"] or 0, row["target"]))
+        return rows
 
     def callers(self, name: str) -> list[dict]:
         """谁调用了这个名字。同一文件里对上方法名的是精确边，其余仍是推测。"""

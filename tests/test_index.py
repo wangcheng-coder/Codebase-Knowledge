@@ -878,3 +878,47 @@ def test_package_import_cycles_are_hints_from_parsed_files_only():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/package-cycles").json()
     assert listed == [{"packages": ["com.a", "com.b", "com.a"], "status": "hint"}]
+
+
+def test_wildcard_imports_come_only_from_parsed_files():
+    java = "\n".join(
+        [
+            "package com.demo;",
+            "import java.util.*;",
+            "import java.util.List;",
+            "import static java.lang.Math.*;",
+            "import static java.lang.Math.PI;",
+            "public class Demo {}",
+            "",
+        ]
+    )
+    index = CodeIndex()
+    index.add_file("src/Demo.java", java)
+    index.add_file("src/star.py", "from os.path import *\nfrom os import path\n")
+    index.add_file("src/Broken.java", "package com.demo;\npublic class {\n")
+    index.add_file("src/bad.py", "def (\n")
+    rows = index.wildcard_imports()
+    assert rows == [
+        {
+            "path": "src/Demo.java",
+            "target": "java.util",
+            "line": java.splitlines().index("import java.util.*;") + 1,
+            "static": False,
+            "status": "exact",
+        },
+        {
+            "path": "src/Demo.java",
+            "target": "java.lang.Math",
+            "line": java.splitlines().index("import static java.lang.Math.*;") + 1,
+            "static": True,
+            "status": "exact",
+        },
+        {"path": "src/star.py", "target": "os.path", "line": 1, "static": False, "status": "exact"},
+    ]
+    assert all(item["path"] not in {"src/Broken.java", "src/bad.py"} for item in rows)
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/Demo.java", "content": java}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/wildcard-imports").json()
+    assert [item["target"] for item in listed] == ["java.util", "java.lang.Math"]
