@@ -831,3 +831,50 @@ def test_java_record_components_are_exact_and_broken_files_add_none():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/symbols", params={"kind": "record"}).json()
     assert {item["name"] for item in listed} == {"Point", "Order", "Empty"}
+
+
+def test_package_import_cycles_are_hints_from_parsed_files_only():
+    index = CodeIndex()
+    index.add_file(
+        "src/a/Foo.java",
+        "package com.a;\nimport com.b.Bar;\nimport com.b.*;\npublic class Foo {}\n",
+    )
+    index.add_file(
+        "src/a/Also.java",
+        "package com.a;\nimport com.b.Bar;\npublic class Also {}\n",
+    )
+    index.add_file(
+        "src/b/Bar.java",
+        "package com.b;\nimport com.a.Foo;\npublic class Bar {}\n",
+    )
+    index.add_file(
+        "src/c/Solo.java",
+        "package com.c;\nimport java.util.List;\nimport com.a.Foo;\npublic class Solo {}\n",
+    )
+    index.add_file("src/Broken.java", "package com.a;\npublic class {\n")
+    index.add_file("src/Plain.java", "public class Plain {}\n")
+    rows = index.package_cycles()
+    assert rows == [{"packages": ["com.a", "com.b", "com.a"], "status": "hint"}]
+    assert all(item["status"] == "hint" for item in rows)
+    assert "com.c" not in rows[0]["packages"]
+    assert "java.util" not in rows[0]["packages"]
+
+    one_way = CodeIndex()
+    one_way.add_file("src/a/Foo.java", "package com.a;\nimport com.b.Bar;\npublic class Foo {}\n")
+    one_way.add_file("src/b/Bar.java", "package com.b;\npublic class Bar {}\n")
+    assert one_way.package_cycles() == []
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/a/Foo.java", "content": "package com.a;\nimport com.b.Bar;\npublic class Foo {}\n"},
+                {"path": "src/b/Bar.java", "content": "package com.b;\nimport com.a.Foo;\npublic class Bar {}\n"},
+                {"path": "src/Broken.java", "content": "package com.a;\npublic class {\n"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/package-cycles").json()
+    assert listed == [{"packages": ["com.a", "com.b", "com.a"], "status": "hint"}]

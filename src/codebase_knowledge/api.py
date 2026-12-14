@@ -128,6 +128,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def duplicate_methods(scan_id: str):
         return get_index(scan_id).duplicate_methods()
 
+    @app.get("/api/scans/{scan_id}/package-cycles")
+    def package_cycles(scan_id: str):
+        return get_index(scan_id).package_cycles()
+
     @app.get("/api/scans/{scan_id}/outline")
     def module_outline(scan_id: str):
         return {"markdown": outline(get_index(scan_id))}

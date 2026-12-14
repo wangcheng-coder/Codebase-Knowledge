@@ -379,10 +379,23 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
                 relations.append(
                     _rel(path, f"{node.name}.{method.name}", "calls", target, _line(call), status)
                 )
+    package_node = getattr(tree, "package", None)
+    package_name = getattr(package_node, "name", None)
+    if not isinstance(package_name, str) or not package_name:
+        package_name = None
+    package_deps: list[str] = []
     for imp in tree.imports or []:
         target = getattr(imp, "path", None)
         if isinstance(target, str) and target:
             relations.append(_rel(path, path, "imports", target, _line(imp), "exact"))
+            if getattr(imp, "wildcard", False):
+                dep = target
+            elif "." in target:
+                dep = target.rsplit(".", 1)[0]
+            else:
+                dep = ""
+            if dep and dep != package_name and dep not in package_deps:
+                package_deps.append(dep)
     if lifted:
         replaced = []
         for record in lifted:
@@ -413,7 +426,14 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
         names = {item["name"] for item in lifted}
         types = [item for item in types if item["name"] not in names]
         types.extend(replaced)
-    return {"path": path, "parsed": True, "types": types, "relations": relations}, []
+    return {
+        "path": path,
+        "parsed": True,
+        "types": types,
+        "relations": relations,
+        "package": package_name,
+        "package_deps": package_deps,
+    }, []
 
 
 def _methods_in_file(type_nodes) -> tuple[dict[str, set[str]], set[str]]:
@@ -794,6 +814,43 @@ class CodeIndex:
             rows.extend(items)
         rows.sort(key=lambda row: (row["name"], row["path"], row["owner"], row["line"] or 0))
         return rows
+
+    def package_cycles(self) -> list[dict]:
+        """已解析 Java 包之间的 import 如果绕回来，给出提示。没写 package、解析失败，或指向索引里没有的包，都不参与。"""
+        known: set[str] = set()
+        graph: dict[str, set[str]] = {}
+        for file in self.files:
+            if not file.get("parsed") or not str(file.get("path") or "").endswith(".java"):
+                continue
+            name = file.get("package")
+            if isinstance(name, str) and name:
+                known.add(name)
+                graph.setdefault(name, set())
+        for file in self.files:
+            name = file.get("package")
+            if name not in graph:
+                continue
+            for dep in file.get("package_deps") or []:
+                if isinstance(dep, str) and dep in known and dep != name:
+                    graph[name].add(dep)
+        found = []
+        seen = set()
+
+        def walk(node: str, stack: list[str]) -> None:
+            if node in stack:
+                cycle = stack[stack.index(node) :] + [node]
+                key = tuple(sorted(set(cycle)))
+                if key not in seen and len(key) >= 2:
+                    seen.add(key)
+                    found.append({"packages": cycle, "status": "hint"})
+                return
+            for nxt in sorted(graph.get(node, ())):
+                walk(nxt, stack + [node])
+
+        for node in sorted(graph):
+            walk(node, [])
+        found.sort(key=lambda row: tuple(row["packages"]))
+        return found
 
     def callers(self, name: str) -> list[dict]:
         """谁调用了这个名字。同一文件里对上方法名的是精确边，其余仍是推测。"""
