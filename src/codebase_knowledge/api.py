@@ -152,6 +152,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def python_enums(scan_id: str):
         return get_index(scan_id).python_enums()
 
+    @app.get("/api/scans/{scan_id}/deprecated-types")
+    def deprecated_types(scan_id: str):
+        return get_index(scan_id).deprecated_types()
+
     @app.get("/api/scans/{scan_id}/outline")
     def module_outline(scan_id: str):
         return {"markdown": outline(get_index(scan_id))}

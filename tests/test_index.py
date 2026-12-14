@@ -1063,3 +1063,33 @@ def test_python_enums_list_assigned_members_only():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/python-enums").json()
     assert [item["name"] for item in listed] == ["Color", "Access"]
+
+
+def test_deprecated_types_ignore_method_only_markers_and_broken_files():
+    source = "\n".join(
+        [
+            "@Deprecated",
+            "public class Old {}",
+            "public class Current {",
+            "    @Deprecated",
+            "    void m() {}",
+            "}",
+            "@java.lang.Deprecated",
+            "interface Gone {}",
+            "",
+        ]
+    )
+    index = CodeIndex()
+    index.add_file("src/Old.java", source)
+    index.add_file("src/Broken.java", "public class {\n")
+    rows = index.deprecated_types()
+    assert [item["name"] for item in rows] == ["Old", "Gone"]
+    assert [item["kind"] for item in rows] == ["class", "interface"]
+    assert all(item["path"] == "src/Old.java" and item["status"] == "exact" for item in rows)
+    assert "Current" not in {item["name"] for item in rows}
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/Old.java", "content": source}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/deprecated-types").json()
+    assert [item["name"] for item in listed] == ["Old", "Gone"]

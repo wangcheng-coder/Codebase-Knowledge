@@ -965,6 +965,28 @@ class CodeIndex:
         found.sort(key=lambda row: tuple(row["packages"]))
         return found
 
+    def deprecated_types(self) -> list[dict]:
+        """列出类型上写了 @Deprecated 的已解析类型。只标在方法上的不算。解析失败的文件不补。"""
+        rows = []
+        for item in self.types():
+            names = item.get("annotations") or []
+            if not any(isinstance(name, str) and (name == "Deprecated" or name.endswith(".Deprecated")) for name in names):
+                continue
+            owner = item.get("name")
+            if not isinstance(owner, str) or not owner:
+                continue
+            rows.append(
+                {
+                    "kind": item.get("kind"),
+                    "name": owner,
+                    "path": item["path"],
+                    "line": item.get("line"),
+                    "status": "exact",
+                }
+            )
+        rows.sort(key=lambda row: (row["path"], row["line"] or 0, row["name"]))
+        return rows
+
     def python_enums(self) -> list[dict]:
         """列出已经解析的 Python 枚举和它的赋值成员。方法不算成员。解析失败的文件不补。"""
         rows = []
