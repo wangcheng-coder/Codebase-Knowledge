@@ -140,6 +140,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def protocols(scan_id: str):
         return get_index(scan_id).protocols()
 
+    @app.get("/api/scans/{scan_id}/annotation-retentions")
+    def annotation_retentions(scan_id: str):
+        return get_index(scan_id).annotation_retentions()
+
     @app.get("/api/scans/{scan_id}/outline")
     def module_outline(scan_id: str):
         return {"markdown": outline(get_index(scan_id))}

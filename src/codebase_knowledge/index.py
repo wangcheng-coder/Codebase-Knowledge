@@ -43,6 +43,28 @@ class ParseIssue:
         return {"path": self.path, "message": self.message, "status": "error"}
 
 
+def _retention_policy(annotation) -> str | None:
+    """只认写出来的 RetentionPolicy.SOURCE、CLASS、RUNTIME。认不出就不记。"""
+    name = _annotation_name(annotation)
+    if name not in {"Retention", "java.lang.annotation.Retention"}:
+        return None
+    element = getattr(annotation, "element", None)
+    if isinstance(element, list):
+        chosen = None
+        for pair in element:
+            if getattr(pair, "name", None) in {None, "value"}:
+                chosen = getattr(pair, "value", None)
+                break
+        element = chosen
+    member = getattr(element, "member", None)
+    qualifier = getattr(element, "qualifier", None)
+    if member not in {"SOURCE", "CLASS", "RUNTIME"}:
+        return None
+    if qualifier not in {None, "", "RetentionPolicy", "java.lang.annotation.RetentionPolicy"}:
+        return None
+    return member
+
+
 def _annotation_name(annotation) -> str:
     name = getattr(annotation, "name", "")
     return name if isinstance(name, str) else str(name)
@@ -435,6 +457,16 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
         names = {item["name"] for item in lifted}
         types = [item for item in types if item["name"] not in names]
         types.extend(replaced)
+    annotation_retentions = []
+    for _, node in tree.filter(javalang.tree.AnnotationDeclaration):
+        policy = None
+        for ann in node.annotations or []:
+            policy = _retention_policy(ann)
+            if policy:
+                break
+        if not policy or not isinstance(node.name, str) or not node.name:
+            continue
+        annotation_retentions.append({"name": node.name, "line": _line(node), "retention": policy})
     return {
         "path": path,
         "parsed": True,
@@ -443,6 +475,7 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
         "package": package_name,
         "package_deps": package_deps,
         "wildcard_imports": wildcard_imports,
+        "annotation_retentions": annotation_retentions,
     }, []
 
 
@@ -897,6 +930,30 @@ class CodeIndex:
             walk(node, [])
         found.sort(key=lambda row: tuple(row["packages"]))
         return found
+
+    def annotation_retentions(self) -> list[dict]:
+        """列出已经解析的 Java 注解类型上写明的保留策略。没写或认不出的不补，解析失败的文件也不补。"""
+        rows = []
+        for file in self.files:
+            if not file.get("parsed"):
+                continue
+            for item in file.get("annotation_retentions") or []:
+                name = item.get("name")
+                retention = item.get("retention")
+                if not isinstance(name, str) or not name or retention not in {"SOURCE", "CLASS", "RUNTIME"}:
+                    continue
+                rows.append(
+                    {
+                        "kind": "annotation",
+                        "name": name,
+                        "path": file["path"],
+                        "line": item.get("line"),
+                        "retention": retention,
+                        "status": "exact",
+                    }
+                )
+        rows.sort(key=lambda row: (row["path"], row["line"] or 0, row["name"]))
+        return rows
 
     def protocols(self) -> list[dict]:
         """列出已经解析文件里继承 Protocol 的类。语法错误的文件不补。"""

@@ -969,3 +969,36 @@ def test_python_protocols_list_annotated_fields_only():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/protocols").json()
     assert [item["name"] for item in listed] == ["Reader", "Named"]
+
+
+def test_annotation_retention_comes_only_from_parsed_annotation_types():
+    source = "\n".join(
+        [
+            "import java.lang.annotation.Retention;",
+            "import java.lang.annotation.RetentionPolicy;",
+            "@Retention(RetentionPolicy.RUNTIME)",
+            "public @interface Live {}",
+            "@Retention(RetentionPolicy.SOURCE)",
+            "@interface Gone {}",
+            "@Retention(value = RetentionPolicy.CLASS)",
+            "@interface Stored {}",
+            "public @interface Bare {}",
+            "@Retention(RetentionPolicy.RUNTIME)",
+            "public class NotAnn {}",
+            "",
+        ]
+    )
+    index = CodeIndex()
+    index.add_file("src/Live.java", source)
+    index.add_file("src/Broken.java", "public @interface {\n")
+    rows = index.annotation_retentions()
+    assert [item["name"] for item in rows] == ["Live", "Gone", "Stored"]
+    assert [item["retention"] for item in rows] == ["RUNTIME", "SOURCE", "CLASS"]
+    assert all(item["status"] == "exact" and item["kind"] == "annotation" for item in rows)
+    assert all(item["path"] == "src/Live.java" for item in rows)
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/Live.java", "content": source}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/annotation-retentions").json()
+    assert [item["retention"] for item in listed] == ["RUNTIME", "SOURCE", "CLASS"]

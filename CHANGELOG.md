@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.25
+
+- 可以列出 Java 注解类型上写明的 `@Retention`。只认 `RetentionPolicy.SOURCE`、`CLASS` 和 `RUNTIME`。没写保留策略、策略认不出来、标在普通类上，以及解析失败的文件，都不列入。
+
 ## 0.1.24
 
 - 可以列出继承 `Protocol`、`typing.Protocol` 或 `typing_extensions.Protocol` 的类。字段只认类体里的标注，`ClassVar` 和 `InitVar` 不算。没有这个基类的类、以及解析失败的文件，都不列入。
