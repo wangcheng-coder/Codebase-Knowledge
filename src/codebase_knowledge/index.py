@@ -252,6 +252,18 @@ def _annotation_root(annotation) -> str | None:
     return None
 
 
+def _frozen_flag(decorator) -> bool:
+    """只有字面量 frozen=True 记成冻结。其他写法不当成冻结。"""
+    if not isinstance(decorator, ast.Call):
+        return False
+    for keyword in decorator.keywords:
+        if keyword.arg != "frozen":
+            continue
+        value = keyword.value
+        return isinstance(value, ast.Constant) and value.value is True
+    return False
+
+
 def _annotation_skipped(annotation) -> bool:
     """ClassVar 和 InitVar 不是实例字段。"""
     if annotation is None:
@@ -281,13 +293,17 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
                 annotations.append(name)
         if "dataclass" not in annotations:
             continue
+        frozen = any(
+            _decorator_name(decorator) == "dataclass" and _frozen_flag(decorator)
+            for decorator in node.decorator_list
+        )
         fields = []
         for stmt in node.body:
             if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                 continue
             if _annotation_skipped(stmt.annotation):
                 continue
-            fields.append({"name": stmt.target.id, "line": stmt.lineno, "status": "exact"})
+            fields.append({"name": stmt.target.id, "line": stmt.lineno, "status": "exact", "frozen": frozen})
         extended = []
         for base in node.bases:
             label = _base_name(base)
@@ -403,7 +419,10 @@ class CodeIndex:
             )
             for member_kind, members in grouped:
                 for member in members:
-                    rows.append(_symbol(member_kind, member["name"], item["name"], item["path"], member.get("line")))
+                    row = _symbol(member_kind, member["name"], item["name"], item["path"], member.get("line"))
+                    if "frozen" in member:
+                        row["frozen"] = bool(member["frozen"])
+                    rows.append(row)
         if kind is None:
             return rows
         return [row for row in rows if row["kind"] == kind]
@@ -756,6 +775,8 @@ def outline(index: CodeIndex) -> str:
                         marks.append("@Override")
                     if member.get("deprecated"):
                         marks.append("@Deprecated")
+                    if member.get("frozen") is True:
+                        marks.append("frozen")
                     suffix = f" {' '.join(marks)}" if marks else ""
                     lines.append(f"  - {label} `{member['name']}`{suffix}")
         for stmt in file.get("statements") or []:

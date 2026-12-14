@@ -631,3 +631,44 @@ def test_duplicate_method_names_span_parsed_types_only():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/duplicates").json()
     assert [(item["name"], item["path"], item["owner"]) for item in listed] == rows
+
+
+def test_frozen_dataclass_fields_follow_the_literal_flag():
+    index = CodeIndex()
+    index.add_file("src/models.py", PY_SAMPLE)
+    index.add_file(
+        "src/loose.py",
+        "from dataclasses import dataclass\n@dataclass(frozen=False)\nclass Loose:\n    id: int\n",
+    )
+    index.add_file(
+        "src/odd.py",
+        "from dataclasses import dataclass\n@dataclass(frozen=1)\nclass Odd:\n    id: int\n",
+    )
+    index.add_file("src/broken.py", "class @:\n")
+    index.add_file("src/Box.java", "public class Box {\n    private String id;\n}\n")
+
+    order = index.find_type("Order")[0]
+    assert [item["name"] for item in order["fields"]] == ["id", "name", "tags"]
+    assert all(item["frozen"] is True and item["status"] == "exact" for item in order["fields"])
+    assert all(item["frozen"] is False for item in index.find_type("Child")[0]["fields"])
+    assert all(item["frozen"] is False for item in index.find_type("Shipment")[0]["fields"])
+    assert all(item["frozen"] is False for item in index.find_type("Hidden")[0]["fields"])
+    assert index.find_type("Loose")[0]["fields"][0]["frozen"] is False
+    assert index.find_type("Odd")[0]["fields"][0]["frozen"] is False
+    assert "frozen" not in index.find_type("Box")[0]["fields"][0]
+    assert all(item["path"] != "src/broken.py" for item in index.symbols("field"))
+
+    order_symbols = [item for item in index.symbols("field") if item["owner"] == "Order"]
+    assert [item["name"] for item in order_symbols] == ["id", "name", "tags"]
+    assert all(item["frozen"] is True for item in order_symbols)
+    text = outline(index)
+    assert "field `id` frozen" in text
+    assert "field `extra` frozen" not in text
+    assert "field `code` frozen" not in text
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/models.py", "content": PY_SAMPLE}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/symbols", params={"kind": "field"}).json()
+    assert all(item["frozen"] is True for item in listed if item["owner"] == "Order")
+    assert all(item["frozen"] is False for item in listed if item["owner"] == "Child")
