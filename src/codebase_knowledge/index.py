@@ -365,6 +365,7 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
                 "override": markers["override"],
                 "deprecated": markers["deprecated"],
                 "private": "private" in set(method.modifiers or []),
+                "static": "static" in set(method.modifiers or []),
             })
         entry = {
             "kind": kind,
@@ -930,6 +931,32 @@ class CodeIndex:
             walk(node, [])
         found.sort(key=lambda row: tuple(row["packages"]))
         return found
+
+    def static_methods(self) -> list[dict]:
+        """列出已经解析的 static 方法。实例方法不算。解析失败的文件不补方法。"""
+        rows = []
+        for item in self.types():
+            owner = item.get("name")
+            if not isinstance(owner, str) or not owner:
+                continue
+            for method in item.get("methods") or []:
+                if method.get("static") is not True:
+                    continue
+                name = method.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                rows.append(
+                    {
+                        "kind": "method",
+                        "name": name,
+                        "owner": owner,
+                        "path": item["path"],
+                        "line": method.get("line"),
+                        "status": "exact",
+                    }
+                )
+        rows.sort(key=lambda row: (row["path"], row["owner"], row["line"] or 0, row["name"]))
+        return rows
 
     def annotation_retentions(self) -> list[dict]:
         """列出已经解析的 Java 注解类型上写明的保留策略。没写或认不出的不补，解析失败的文件也不补。"""

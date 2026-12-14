@@ -1002,3 +1002,29 @@ def test_annotation_retention_comes_only_from_parsed_annotation_types():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/annotation-retentions").json()
     assert [item["retention"] for item in listed] == ["RUNTIME", "SOURCE", "CLASS"]
+
+
+def test_static_methods_skip_instance_methods_and_broken_files():
+    source = "\n".join(
+        [
+            "public class Demo {",
+            "    public static int n() { return 1; }",
+            "    private static void hidden() {}",
+            "    public void instance() {}",
+            "}",
+            "",
+        ]
+    )
+    index = CodeIndex()
+    index.add_file("src/Demo.java", source)
+    index.add_file("src/Broken.java", "public class {\n")
+    rows = index.static_methods()
+    assert [item["name"] for item in rows] == ["n", "hidden"]
+    assert all(item["owner"] == "Demo" and item["status"] == "exact" for item in rows)
+    assert all(item["path"] == "src/Demo.java" for item in rows)
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/Demo.java", "content": source}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/static-methods").json()
+    assert [item["name"] for item in listed] == ["n", "hidden"]
