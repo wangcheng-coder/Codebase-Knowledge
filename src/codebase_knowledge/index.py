@@ -454,6 +454,39 @@ class CodeIndex:
         rows.sort(key=lambda row: (row["path"], row["owner"], row["line"] or 0, row["name"]))
         return rows
 
+    def duplicate_methods(self) -> list[dict]:
+        """方法名出现在两个及以上已解析类型上时，列出这些方法。同一类型里的重载只算一次。解析失败的文件不补方法。"""
+        grouped: dict[str, list[dict]] = {}
+        for item in self.types():
+            owner = item.get("name")
+            path = item.get("path")
+            if not isinstance(owner, str) or not owner or not isinstance(path, str):
+                continue
+            seen: set[str] = set()
+            for method in item.get("methods") or []:
+                name = method.get("name")
+                if not isinstance(name, str) or not name or name in seen:
+                    continue
+                seen.add(name)
+                grouped.setdefault(name, []).append(
+                    {
+                        "kind": "method",
+                        "name": name,
+                        "owner": owner,
+                        "path": path,
+                        "line": method.get("line"),
+                        "status": "exact",
+                    }
+                )
+        rows = []
+        for items in grouped.values():
+            owners = {(item["path"], item["owner"]) for item in items}
+            if len(owners) < 2:
+                continue
+            rows.extend(items)
+        rows.sort(key=lambda row: (row["name"], row["path"], row["owner"], row["line"] or 0))
+        return rows
+
     def callers(self, name: str) -> list[dict]:
         """谁调用了这个名字。同一文件里对上方法名的是精确边，其余仍是推测。"""
         suffix = "." + name

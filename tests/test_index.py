@@ -566,3 +566,68 @@ def test_methods_with_no_inbound_call_skip_unparsed_files():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/uncalled").json()
     assert [(item["owner"], item["name"]) for item in listed] == rows
+
+
+DUPLICATE = """
+public class OrderService {
+    public void save() {}
+    public void save(String id) {}
+    public void keep() {}
+}
+class Other {
+    public void save() {}
+}
+interface Gate {
+    void open();
+}
+class Solo {
+    public void once() {}
+    public void once(int n) {}
+}
+"""
+
+REMOTE = """
+public class Remote {
+    public void open() {}
+    public void alone() {}
+}
+"""
+
+
+def test_duplicate_method_names_span_parsed_types_only():
+    index = CodeIndex()
+    index.add_file("src/a/OrderService.java", DUPLICATE)
+    index.add_file("src/b/Remote.java", REMOTE)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("src/models.py", "class OrderService:\n    def save(self):\n        return 1\n")
+    rows = [(item["name"], item["path"], item["owner"]) for item in index.duplicate_methods()]
+    assert rows == [
+        ("open", "src/a/OrderService.java", "Gate"),
+        ("open", "src/b/Remote.java", "Remote"),
+        ("save", "src/a/OrderService.java", "OrderService"),
+        ("save", "src/a/OrderService.java", "Other"),
+    ]
+    assert all(item["status"] == "exact" and item["kind"] == "method" for item in index.duplicate_methods())
+    assert all(isinstance(item["line"], int) and item["line"] > 0 for item in index.duplicate_methods())
+    names = {item["name"] for item in index.duplicate_methods()}
+    assert "keep" not in names
+    assert "once" not in names
+    assert "alone" not in names
+    assert all(item["path"] not in {"src/Broken.java", "src/models.py"} for item in index.duplicate_methods())
+    save_rows = [item for item in index.duplicate_methods() if item["owner"] == "OrderService"]
+    assert len(save_rows) == 1
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/a/OrderService.java", "content": DUPLICATE},
+                {"path": "src/b/Remote.java", "content": REMOTE},
+                {"path": "src/Broken.java", "content": "public class {"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/duplicates").json()
+    assert [(item["name"], item["path"], item["owner"]) for item in listed] == rows
