@@ -3,7 +3,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from codebase_knowledge.api import create_app
-from codebase_knowledge.index import CodeIndex, answer, context_for_task
+from codebase_knowledge.index import CodeIndex, answer, context_for_task, outline
 
 SAMPLE = """
 package demo.order;
@@ -78,3 +78,62 @@ def test_example_project_parses():
     index = CodeIndex()
     index.add_file("examples/spring/OrderController.java", example.read_text(encoding="utf-8"))
     assert index.find_type("OrderController")
+
+
+ENUM = """
+public enum OrderStatus implements Labelled {
+    OPEN, CLOSED;
+    private String note;
+    public String label() { return name(); }
+}
+"""
+
+
+def test_enum_symbols_and_outline_skip_broken_files():
+    index = CodeIndex()
+    index.add_file("src/OrderStatus.java", ENUM)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("README.md", "not java")
+    status = index.find_type("OrderStatus")[0]
+    assert status["kind"] == "enum"
+    assert status["status"] == "exact"
+    assert status["implements"] == ["Labelled"]
+    assert [item["name"] for item in status["constants"]] == ["OPEN", "CLOSED"]
+    assert any(item["name"] == "note" for item in status["fields"])
+    assert any(item["name"] == "label" for item in status["methods"])
+    constants = index.symbols("constant")
+    assert [item["name"] for item in constants] == ["OPEN", "CLOSED"]
+    assert constants[0]["owner"] == "OrderStatus"
+    assert constants[0]["status"] == "exact"
+    assert any(item["name"] == "label" and item["kind"] == "method" for item in index.symbols("method"))
+    try:
+        index.symbols("package")
+    except ValueError as exc:
+        assert "未知符号类型" in str(exc)
+    else:
+        raise AssertionError("未知符号类型应被拒绝")
+    text = outline(index)
+    assert "enum `OrderStatus`" in text
+    assert "constant `OPEN`" in text
+    assert "method `label`" in text
+    broken = text.split("## src/Broken.java", 1)[1]
+    assert "解析失败，没有记录符号" in broken
+    assert "OPEN" not in broken
+    skipped = text.split("## README.md", 1)[1]
+    assert "不是 Java 或 Mapper XML" in skipped
+    assert "OPEN" not in skipped
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/OrderStatus.java", "content": ENUM}]})
+    scan_id = created.json()["id"]
+    listed = client.get(f"/api/scans/{scan_id}/symbols", params={"kind": "constant"}).json()
+    assert [item["name"] for item in listed] == ["OPEN", "CLOSED"]
+    page = client.get(f"/api/scans/{scan_id}/outline").json()["markdown"]
+    assert "enum `OrderStatus`" in page
+    denied = client.get(
+        f"/api/scans/{scan_id}/symbols",
+        params={"kind": "package"},
+        headers={"Accept-Language": "en"},
+    )
+    assert denied.status_code == 400
+    assert denied.json()["detail"] == "Unknown symbol kind"

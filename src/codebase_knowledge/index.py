@@ -52,6 +52,19 @@ def _line(node) -> int | None:
     return position.line if position else None
 
 
+def _type_members(node):
+    """枚举的常量在 body.constants，方法和字段在 body.declarations。"""
+    if isinstance(node, javalang.tree.EnumDeclaration):
+        body = node.body
+        constants = list(getattr(body, "constants", None) or [])
+        declarations = list(getattr(body, "declarations", None) or [])
+        return declarations, constants
+    return list(node.body or []), []
+
+
+SYMBOL_KINDS = ("class", "interface", "enum", "method", "field", "constructor", "constant")
+
+
 def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
     """返回一个文件的符号和关系。解析失败时不编造符号。"""
     try:
@@ -63,21 +76,29 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
     relations = []
     classes = [node for _, node in tree.filter(javalang.tree.ClassDeclaration)]
     interfaces = [node for _, node in tree.filter(javalang.tree.InterfaceDeclaration)]
-    for node in classes + interfaces:
-        kind = "interface" if isinstance(node, javalang.tree.InterfaceDeclaration) else "class"
+    enums = [node for _, node in tree.filter(javalang.tree.EnumDeclaration)]
+    for node in classes + interfaces + enums:
+        if isinstance(node, javalang.tree.InterfaceDeclaration):
+            kind = "interface"
+        elif isinstance(node, javalang.tree.EnumDeclaration):
+            kind = "enum"
+        else:
+            kind = "class"
         annotations = [_annotation_name(item) for item in (node.annotations or [])]
         roles = sorted({ROLE_ANNOTATIONS[name] for name in annotations if name in ROLE_ANNOTATIONS})
+        members, constant_nodes = _type_members(node)
         methods = []
         fields = []
         constructors = []
-        for member in node.body or []:
+        constants = [{"name": item.name, "line": _line(item), "status": "exact"} for item in constant_nodes]
+        for member in members:
             if isinstance(member, javalang.tree.ConstructorDeclaration):
                 constructors.append({"name": member.name, "line": _line(member), "status": "exact"})
-        for member in node.body or []:
+        for member in members:
             if isinstance(member, javalang.tree.FieldDeclaration):
                 for declarator in member.declarators or []:
                     fields.append({"name": declarator.name, "line": _line(member), "status": "exact"})
-        for method in node.body or []:
+        for method in members:
             if not isinstance(method, javalang.tree.MethodDeclaration):
                 continue
             http, route = _mapping(method)
@@ -98,6 +119,7 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
             "methods": methods,
             "fields": fields,
             "constructors": constructors,
+            "constants": constants,
             "status": "exact",
         }
         extended = _extended_names(getattr(node, "extends", None))
@@ -112,7 +134,7 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
             relations.append(_rel(path, node.name, "extends", name, _line(node), "exact"))
         for name in entry["implements"]:
             relations.append(_rel(path, node.name, "implements", name, _line(node), "exact"))
-        for method in node.body or []:
+        for method in members:
             if not isinstance(method, javalang.tree.MethodDeclaration):
                 continue
             for _, call in method.filter(javalang.tree.MethodInvocation):
@@ -125,6 +147,10 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
         if isinstance(target, str) and target:
             relations.append(_rel(path, path, "imports", target, _line(imp), "exact"))
     return {"path": path, "parsed": True, "types": types, "relations": relations}, []
+
+
+def _symbol(kind: str, name: str, owner: str | None, path: str, line: int | None) -> dict:
+    return {"kind": kind, "name": name, "owner": owner, "path": path, "line": line, "status": "exact"}
 
 
 def _rel(path: str, source: str, kind: str, target: str, line: int | None, status: str) -> dict:
@@ -186,6 +212,26 @@ class CodeIndex:
 
     def find_type(self, name: str) -> list[dict]:
         return [item for item in self.types() if item["name"] == name]
+
+    def symbols(self, kind: str | None = None) -> list[dict]:
+        """按符号类型列出已经解析到的声明。未知类型直接拒绝，不返回空列表冒充结果。"""
+        if kind is not None and kind not in SYMBOL_KINDS:
+            raise ValueError(f"未知符号类型 {kind}")
+        rows = []
+        for item in self.types():
+            rows.append(_symbol(item["kind"], item["name"], None, item["path"], item["line"]))
+            grouped = (
+                ("constructor", item.get("constructors") or []),
+                ("field", item.get("fields") or []),
+                ("method", item.get("methods") or []),
+                ("constant", item.get("constants") or []),
+            )
+            for member_kind, members in grouped:
+                for member in members:
+                    rows.append(_symbol(member_kind, member["name"], item["name"], item["path"], member.get("line")))
+        if kind is None:
+            return rows
+        return [row for row in rows if row["kind"] == kind]
 
     def callers(self, name: str) -> list[dict]:
         """谁调用了这个名字。没有类型绑定时仍是推测。"""
@@ -421,6 +467,44 @@ def _annotation_text(element) -> str | None:
             if getattr(pair, "name", None) in {"value", "path"}:
                 return _annotation_text(getattr(pair, "value", None))
     return None
+
+
+def outline(index: CodeIndex) -> str:
+    """按文件列出已经解析到的类型和成员。解析失败或跳过的文件不补符号。"""
+    lines = ["# 模块大纲", ""]
+    if not index.files:
+        lines.append("没有已提交的文件。")
+        lines.append("")
+        return "\n".join(lines)
+    for file in index.files:
+        lines.append(f"## {file['path']}")
+        lines.append("")
+        if not file.get("parsed"):
+            if file.get("skipped"):
+                lines.append(f"- 未解析：{file['skipped']}")
+            else:
+                lines.append("- 解析失败，没有记录符号")
+            lines.append("")
+            continue
+        wrote = False
+        for item in file.get("types") or []:
+            wrote = True
+            lines.append(f"- {item['kind']} `{item['name']}`")
+            for label, key in (
+                ("constant", "constants"),
+                ("constructor", "constructors"),
+                ("field", "fields"),
+                ("method", "methods"),
+            ):
+                for member in item.get(key) or []:
+                    lines.append(f"  - {label} `{member['name']}`")
+        for stmt in file.get("statements") or []:
+            wrote = True
+            lines.append(f"- {stmt['operation']} `{stmt['id']}`")
+        if not wrote:
+            lines.append("- 没有解析到类型")
+        lines.append("")
+    return "\n".join(lines)
 
 
 def structure(index: CodeIndex) -> dict:

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from codebase_knowledge.i18n import install, negotiate, translate_payload
-from codebase_knowledge.index import CodeIndex, ScanStore, answer, context_for_task, structure
+from codebase_knowledge.index import SYMBOL_KINDS, CodeIndex, ScanStore, answer, context_for_task, outline, structure
 from codebase_knowledge.mcp_server import mount
 
 
@@ -40,7 +40,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(db_path: str | None = None) -> FastAPI:
-    app = FastAPI(title="Codebase Knowledge", version="0.1.9")
+    app = FastAPI(title="Codebase Knowledge", version="0.1.10")
     install(app)
     mount(app)
     _mount_console(app)
@@ -96,6 +96,16 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.get("/api/scans/{scan_id}/types")
     def types(scan_id: str):
         return get_index(scan_id).types()
+
+    @app.get("/api/scans/{scan_id}/symbols")
+    def symbol_list(scan_id: str, kind: str = ""):
+        if kind and kind not in SYMBOL_KINDS:
+            raise HTTPException(status_code=400, detail="未知符号类型")
+        return get_index(scan_id).symbols(kind or None)
+
+    @app.get("/api/scans/{scan_id}/outline")
+    def module_outline(scan_id: str):
+        return {"markdown": outline(get_index(scan_id))}
 
     @app.get("/api/scans/{scan_id}/structure")
     def graph(scan_id: str):
