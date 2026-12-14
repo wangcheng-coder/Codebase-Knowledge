@@ -406,3 +406,65 @@ def test_symbol_prefix_returns_only_parsed_names():
     assert denied.json()["detail"] == "A symbol prefix must be an identifier"
     fields = client.get(f"/api/scans/{scan_id}/symbols", params={"kind": "field"}).json()
     assert [item["name"] for item in fields] == ["orderId", "name"]
+
+
+MARKERS = """
+package demo;
+import java.lang.Deprecated;
+public class OrderService {
+    @Override
+    public String find() { return "a"; }
+    @Deprecated
+    @Override
+    public void save() {}
+    @java.lang.Deprecated
+    public void oldName() {}
+    public void keep() {}
+}
+"""
+
+
+def test_java_method_override_and_deprecated_come_from_source():
+    index = CodeIndex()
+    index.add_file("src/OrderService.java", MARKERS)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("README.md", "@Override")
+    service = index.find_type("OrderService")[0]
+    flags = {item["name"]: (item["override"], item["deprecated"]) for item in service["methods"]}
+    assert flags == {
+        "find": (True, False),
+        "save": (True, True),
+        "oldName": (False, True),
+        "keep": (False, False),
+    }
+    assert all(item["status"] == "exact" for item in service["methods"])
+    assert index.find_type("OrderService")[0]["path"] == "src/OrderService.java"
+    assert all(file["path"] != "src/Broken.java" or not file.get("types") for file in index.files)
+    broken = next(file for file in index.files if file["path"] == "src/Broken.java")
+    assert broken["parsed"] is False
+    assert broken["types"] == []
+    text = outline(index)
+    assert "method `find` @Override" in text
+    assert "method `save` @Override @Deprecated" in text
+    assert "method `oldName` @Deprecated" in text
+    assert "method `keep`" in text
+    assert "@Override" not in text.split("method `keep`", 1)[1].split("\n", 1)[0]
+    broken_text = text.split("## src/Broken.java", 1)[1]
+    assert "解析失败，没有记录符号" in broken_text
+    assert "find" not in broken_text
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/OrderService.java", "content": MARKERS},
+                {"path": "src/Broken.java", "content": "public class {"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    scan_id = created.json()["id"]
+    page = client.get(f"/api/scans/{scan_id}/outline").json()["markdown"]
+    assert "method `save` @Override @Deprecated" in page
+    assert "解析失败，没有记录符号" in page

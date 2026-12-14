@@ -48,6 +48,16 @@ def _annotation_name(annotation) -> str:
     return name if isinstance(name, str) else str(name)
 
 
+def _java_markers(node) -> dict[str, bool]:
+    """只记录源码里写出来的 @Override 和 @Deprecated。没有注解就是 false，不补。"""
+    names = [_annotation_name(item) for item in (getattr(node, "annotations", None) or [])]
+
+    def has(simple: str) -> bool:
+        return any(name == simple or name.endswith("." + simple) for name in names if isinstance(name, str))
+
+    return {"override": has("Override"), "deprecated": has("Deprecated")}
+
+
 def _line(node) -> int | None:
     position = getattr(node, "position", None)
     return position.line if position else None
@@ -105,12 +115,15 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
             if not isinstance(method, javalang.tree.MethodDeclaration):
                 continue
             http, route = _mapping(method)
+            markers = _java_markers(method)
             methods.append({
                 "name": method.name,
                 "line": _line(method),
                 "status": "exact",
                 "http": http,
                 "route": route,
+                "override": markers["override"],
+                "deprecated": markers["deprecated"],
             })
         entry = {
             "kind": kind,
@@ -665,7 +678,13 @@ def outline(index: CodeIndex) -> str:
                 ("method", "methods"),
             ):
                 for member in item.get(key) or []:
-                    lines.append(f"  - {label} `{member['name']}`")
+                    marks = []
+                    if member.get("override"):
+                        marks.append("@Override")
+                    if member.get("deprecated"):
+                        marks.append("@Deprecated")
+                    suffix = f" {' '.join(marks)}" if marks else ""
+                    lines.append(f"  - {label} `{member['name']}`{suffix}")
         for stmt in file.get("statements") or []:
             wrote = True
             lines.append(f"- {stmt['operation']} `{stmt['id']}`")
