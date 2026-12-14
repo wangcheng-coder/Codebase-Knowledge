@@ -137,3 +137,66 @@ def test_enum_symbols_and_outline_skip_broken_files():
     )
     assert denied.status_code == 400
     assert denied.json()["detail"] == "Unknown symbol kind"
+
+
+SAME_FILE = """
+public class OrderService {
+    public void place() {
+        save();
+        this.note();
+        helper.skip();
+        missing();
+    }
+    public void save() {}
+    public void note() {}
+}
+class Auditor {
+    public void review() { save(); }
+}
+class Other {
+    public void run() { save(); }
+    public void save() {}
+}
+class Tail {
+    public void finish() { ping(); }
+}
+class Ping {
+    public void ping() {}
+}
+"""
+
+
+def test_same_file_method_calls_become_exact_edges():
+    index = CodeIndex()
+    index.add_file("src/OrderService.java", SAME_FILE)
+    calls = [rel for rel in index.relations() if rel["kind"] == "calls"]
+    by_source = {}
+    for rel in calls:
+        by_source.setdefault(rel["source"], []).append(rel)
+
+    place = {rel["target"]: rel["status"] for rel in by_source["OrderService.place"]}
+    assert place["OrderService.save"] == "exact"
+    assert place["OrderService.note"] == "exact"
+    assert place["helper.skip"] == "inferred"
+    assert place["missing"] == "inferred"
+    assert "save" not in place
+
+    review = by_source["Auditor.review"]
+    assert review[0]["target"] == "save"
+    assert review[0]["status"] == "inferred"
+
+    other = by_source["Other.run"]
+    assert other[0]["target"] == "Other.save"
+    assert other[0]["status"] == "exact"
+
+    finish = by_source["Tail.finish"]
+    assert finish[0]["target"] == "Ping.ping"
+    assert finish[0]["status"] == "exact"
+    assert index.callers("ping")[0]["status"] == "exact"
+    assert index.callers("skip")[0]["status"] == "inferred"
+    assert index.callers("noSuch") == []
+
+    from codebase_knowledge.index import structure
+
+    edges = [edge for edge in structure(index)["edges"] if edge["kind"] == "calls" and edge["status"] == "exact"]
+    assert {edge["target"] for edge in edges} == {"OrderService.save", "OrderService.note", "Other.save", "Ping.ping"}

@@ -15,7 +15,7 @@
     </header>
     <main class="layout">
       <section class="panel">
-<p class="note"><span class="zh">只接受相对路径。调用关系在没有类型绑定时仍是推测。</span><span class="en">Relative paths only. Calls stay inferred until a type binding exists.</span></p>
+<p class="note"><span class="zh">只接受相对路径。同一文件里对上方法名的调用是精确边，其余调用仍是推测。</span><span class="en">Relative paths only. A same-file method-name match is exact. Other calls stay inferred.</span></p>
 <label><span class="zh">相对路径</span><span class="en">Relative path</span></label>
 <input id="path" value="src/Demo.java">
 <label><span class="zh">源码</span><span class="en">Source</span></label>

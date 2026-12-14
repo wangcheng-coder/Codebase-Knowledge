@@ -77,7 +77,9 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
     classes = [node for _, node in tree.filter(javalang.tree.ClassDeclaration)]
     interfaces = [node for _, node in tree.filter(javalang.tree.InterfaceDeclaration)]
     enums = [node for _, node in tree.filter(javalang.tree.EnumDeclaration)]
-    for node in classes + interfaces + enums:
+    type_nodes = classes + interfaces + enums
+    methods_by_type, duplicate_types = _methods_in_file(type_nodes)
+    for node in type_nodes:
         if isinstance(node, javalang.tree.InterfaceDeclaration):
             kind = "interface"
         elif isinstance(node, javalang.tree.EnumDeclaration):
@@ -138,15 +140,66 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
             if not isinstance(method, javalang.tree.MethodDeclaration):
                 continue
             for _, call in method.filter(javalang.tree.MethodInvocation):
-                target = f"{call.qualifier}.{call.member}" if call.qualifier else call.member
+                target, status = _call_edge(node.name, call, methods_by_type, duplicate_types)
+                if target is None:
+                    continue
                 relations.append(
-                    _rel(path, f"{node.name}.{method.name}", "calls", target, _line(call), "inferred")
+                    _rel(path, f"{node.name}.{method.name}", "calls", target, _line(call), status)
                 )
     for imp in tree.imports or []:
         target = getattr(imp, "path", None)
         if isinstance(target, str) and target:
             relations.append(_rel(path, path, "imports", target, _line(imp), "exact"))
     return {"path": path, "parsed": True, "types": types, "relations": relations}, []
+
+
+def _methods_in_file(type_nodes) -> tuple[dict[str, set[str]], set[str]]:
+    methods_by_type: dict[str, set[str]] = {}
+    duplicate_types: set[str] = set()
+    for node in type_nodes:
+        names = {
+            member.name
+            for member in _type_members(node)[0]
+            if isinstance(member, javalang.tree.MethodDeclaration) and isinstance(member.name, str)
+        }
+        if node.name in methods_by_type:
+            duplicate_types.add(node.name)
+        methods_by_type.setdefault(node.name, set()).update(names)
+    return methods_by_type, duplicate_types
+
+
+def _same_file_method(owner: str, member: str, qualifier, methods_by_type: dict[str, set[str]], duplicate_types: set[str]) -> str | None:
+    """没有别的限定名时，方法名若只落到本文件的一个类型上，就写成 类型.方法。"""
+    if qualifier not in (None, "this"):
+        return None
+    if owner in duplicate_types or owner not in methods_by_type:
+        return None
+    if member in methods_by_type[owner]:
+        return f"{owner}.{member}"
+    hits = [
+        name
+        for name, methods in methods_by_type.items()
+        if name not in duplicate_types and member in methods
+    ]
+    if len(hits) == 1:
+        return f"{hits[0]}.{member}"
+    return None
+
+
+def _call_edge(owner: str, call, methods_by_type: dict[str, set[str]], duplicate_types: set[str]) -> tuple[str | None, str]:
+    member = getattr(call, "member", None)
+    if not isinstance(member, str) or not member:
+        return None, "inferred"
+    qualifier = getattr(call, "qualifier", None)
+    if isinstance(qualifier, str):
+        qualifier = qualifier.strip() or None
+    elif qualifier is not None:
+        return member, "inferred"
+    resolved = _same_file_method(owner, member, qualifier, methods_by_type, duplicate_types)
+    if resolved:
+        return resolved, "exact"
+    target = f"{qualifier}.{member}" if qualifier else member
+    return target, "inferred"
 
 
 def _symbol(kind: str, name: str, owner: str | None, path: str, line: int | None) -> dict:
@@ -234,7 +287,7 @@ class CodeIndex:
         return [row for row in rows if row["kind"] == kind]
 
     def callers(self, name: str) -> list[dict]:
-        """谁调用了这个名字。没有类型绑定时仍是推测。"""
+        """谁调用了这个名字。同一文件里对上方法名的是精确边，其余仍是推测。"""
         suffix = "." + name
         return [
             rel

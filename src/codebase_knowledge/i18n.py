@@ -120,8 +120,8 @@ TEXT = {
         "mcp.arguments": "工具参数必须是对象",
         "mcp.json": "请求不是 JSON",
         "mcp.method": "不支持的 MCP 方法",
-        "tool.index": "解析一份 Java 或 Mapper XML。调用关系仍标成推测，解析失败不编造符号。",
-        "tool.index.result": "结果只包含已解析的符号。inferred 不是精确调用链。",
+        "tool.index": "解析一份 Java 或 Mapper XML。同一文件里能对上唯一方法名的调用记成 exact，其余仍是 inferred。解析失败不编造符号。",
+        "tool.index.result": "结果只包含已解析的符号。同一文件里对上方法名的调用是 exact，其余仍是 inferred。",
     },
     "en": {
         "meta.ready": "The current language is English. The MCP endpoint is /mcp for a Spring AI Streamable HTTP client.",
@@ -131,7 +131,7 @@ TEXT = {
         "mcp.arguments": "Tool arguments must be an object",
         "mcp.json": "Request is not JSON",
         "mcp.method": "Unsupported MCP method",
-        "tool.index": "Parse one Java file or Mapper XML. Calls stay inferred, and a parse failure invents no symbols.",
-        "tool.index.result": "The result contains only parsed symbols. inferred is not an exact call chain.",
+        "tool.index": "Parse one Java file or Mapper XML. A call is exact when its method name matches one declaration in the same file. Other calls stay inferred. A parse failure invents no symbols.",
+        "tool.index.result": "The result contains only parsed symbols. A same-file method-name match is exact. Other calls stay inferred.",
     },
 }
