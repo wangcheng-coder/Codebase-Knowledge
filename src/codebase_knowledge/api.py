@@ -112,6 +112,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def import_degrees(scan_id: str):
         return get_index(scan_id).import_degrees()
 
+    @app.get("/api/scans/{scan_id}/loc")
+    def line_ranking(scan_id: str):
+        return get_index(scan_id).line_ranking()
+
     @app.get("/api/scans/{scan_id}/uncalled")
     def uncalled_methods(scan_id: str):
         return get_index(scan_id).uncalled_methods()

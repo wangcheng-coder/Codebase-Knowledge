@@ -672,3 +672,42 @@ def test_frozen_dataclass_fields_follow_the_literal_flag():
     listed = client.get(f"/api/scans/{created.json()['id']}/symbols", params={"kind": "field"}).json()
     assert all(item["frozen"] is True for item in listed if item["owner"] == "Order")
     assert all(item["frozen"] is False for item in listed if item["owner"] == "Child")
+
+
+def test_parsed_files_are_ranked_by_source_lines():
+    index = CodeIndex()
+    short = "public class Short {\n    void a() {}\n}\n"
+    longer = "public class LongFile {\n    void a() {}\n    void b() {}\n    void c() {}\n}\n"
+    index.add_file("src/b/LongFile.java", longer)
+    index.add_file("src/a/Short.java", short)
+    index.add_file("src/a/Also.java", short)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("README.md", "not java\nline\n")
+    index.add_file("src/empty.py", "")
+    rows = index.line_ranking()
+    assert [(item["path"], item["lines"]) for item in rows] == [
+        ("src/b/LongFile.java", 5),
+        ("src/a/Also.java", 3),
+        ("src/a/Short.java", 3),
+        ("src/empty.py", 0),
+    ]
+    assert all(item["status"] == "exact" for item in rows)
+    assert all(item["path"] not in {"src/Broken.java", "README.md"} for item in rows)
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/b/LongFile.java", "content": longer},
+                {"path": "src/Broken.java", "content": "public class {"},
+                {"path": "src/a/Short.java", "content": short},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/loc").json()
+    assert [(item["path"], item["lines"]) for item in listed] == [
+        ("src/b/LongFile.java", 5),
+        ("src/a/Short.java", 3),
+    ]

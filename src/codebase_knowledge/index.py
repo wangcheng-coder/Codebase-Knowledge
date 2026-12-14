@@ -358,21 +358,18 @@ class CodeIndex:
         if path.endswith(".java"):
             parsed, issues = parse_java(path, source)
             parsed.setdefault("relations", [])
-            self.files.append(parsed)
-            self.issues.extend(issues)
-            return
-        if path.endswith(".py"):
+        elif path.endswith(".py"):
             parsed, issues = parse_python(path, source)
             parsed.setdefault("relations", [])
-            self.files.append(parsed)
-            self.issues.extend(issues)
-            return
-        if path.endswith(".xml"):
+        elif path.endswith(".xml"):
             parsed, issues = parse_mapper_xml(path, source)
-            self.files.append(parsed)
-            self.issues.extend(issues)
+        else:
+            self.files.append({"path": path, "parsed": False, "types": [], "relations": [], "skipped": "不是 Java、Python 或 Mapper XML"})
             return
-        self.files.append({"path": path, "parsed": False, "types": [], "relations": [], "skipped": "不是 Java、Python 或 Mapper XML"})
+        if parsed.get("parsed"):
+            parsed["lines"] = 0 if source == "" else len(source.splitlines())
+        self.files.append(parsed)
+        self.issues.extend(issues)
 
     def types(self) -> list[dict]:
         rows = []
@@ -426,6 +423,16 @@ class CodeIndex:
         if kind is None:
             return rows
         return [row for row in rows if row["kind"] == kind]
+
+    def line_ranking(self) -> list[dict]:
+        """按源码行数从多到少列出已经解析的文件。解析失败或跳过的文件不计入，也不写成 0。"""
+        rows = []
+        for file in self.files:
+            if not file.get("parsed") or "lines" not in file:
+                continue
+            rows.append({"path": file["path"], "lines": file["lines"], "status": "exact"})
+        rows.sort(key=lambda row: (-row["lines"], row["path"]))
+        return rows
 
     def import_degrees(self) -> list[dict]:
         """按本文件写出的 import 条数从多到少列出已解析的 Java 文件。解析失败的文件不计入。"""
