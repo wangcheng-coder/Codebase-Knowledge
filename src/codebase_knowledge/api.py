@@ -98,9 +98,14 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return get_index(scan_id).types()
 
     @app.get("/api/scans/{scan_id}/symbols")
-    def symbol_list(scan_id: str, kind: str = ""):
+    def symbol_list(scan_id: str, kind: str = "", prefix: str = ""):
         if kind and kind not in SYMBOL_KINDS:
             raise HTTPException(status_code=400, detail="未知符号类型")
+        if prefix:
+            try:
+                return get_index(scan_id).find_symbols(prefix, kind or None)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         return get_index(scan_id).symbols(kind or None)
 
     @app.get("/api/scans/{scan_id}/outline")

@@ -102,6 +102,7 @@ EN = {
     "只接受相对路径": "Only relative paths are accepted",
     "扫描不存在": "Scan does not exist",
     "未知符号类型": "Unknown symbol kind",
+    "符号前缀必须是标识符": "A symbol prefix must be an identifier",
     "未知工具": "Unknown tool",
     "源码超过长度限制": "Source exceeds the length limit",
     "索引里没有这个问题点名的类型，不能把推测写成事实。": "The index has no type named in this question, so an inference cannot be stated as fact.",

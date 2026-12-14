@@ -316,3 +316,93 @@ def test_python_dataclass_fields_are_exact_symbols():
     page = client.get(f"/api/scans/{scan_id}/outline").json()["markdown"]
     assert "field `code`" in page
     assert "class `Plain`" not in page
+
+
+PREFIX_JAVA = """
+public class OrderService {
+    private String orderId;
+    public OrderService() {}
+    public String findOrder() { return orderId; }
+    public String id() { return "x"; }
+}
+class OrderNote {
+    public void format() {}
+}
+"""
+
+PREFIX_PYTHON = """
+from dataclasses import dataclass
+
+@dataclass
+class Order:
+    name: str
+"""
+
+
+def test_symbol_prefix_returns_only_parsed_names():
+    index = CodeIndex()
+    index.add_file("src/OrderService.java", PREFIX_JAVA)
+    index.add_file("src/models.py", PREFIX_PYTHON)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("README.md", "OrderService")
+    pairs = [(item["kind"], item["name"], item["path"]) for item in index.find_symbols("Order")]
+    assert pairs == [
+        ("class", "OrderService", "src/OrderService.java"),
+        ("constructor", "OrderService", "src/OrderService.java"),
+        ("class", "OrderNote", "src/OrderService.java"),
+        ("class", "Order", "src/models.py"),
+    ]
+    assert all(item["status"] == "exact" for item in index.find_symbols("Order"))
+    assert [(item["kind"], item["name"]) for item in index.find_symbols("order")] == [("field", "orderId")]
+    assert [item["name"] for item in index.find_symbols("find", "method")] == ["findOrder"]
+    assert index.find_symbols("Order", "method") == []
+    assert index.find_symbols("Order", "field") == []
+    assert [item["name"] for item in index.find_symbols("name")] == ["name"]
+    assert index.find_symbols("Missing") == []
+    assert all(item["path"] not in {"src/Broken.java", "README.md"} for item in index.find_symbols("O"))
+    for bad in ("", "1Order", "Order-Service", "a.b"):
+        try:
+            index.find_symbols(bad)
+        except ValueError as exc:
+            assert str(exc) == "符号前缀必须是标识符"
+        else:
+            raise AssertionError("非法前缀应被拒绝")
+    try:
+        index.find_symbols("Order", "package")
+    except ValueError as exc:
+        assert "未知符号类型" in str(exc)
+    else:
+        raise AssertionError("未知符号类型应被拒绝")
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/OrderService.java", "content": PREFIX_JAVA},
+                {"path": "src/models.py", "content": PREFIX_PYTHON},
+                {"path": "src/Broken.java", "content": "public class {"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    scan_id = created.json()["id"]
+    listed = client.get(f"/api/scans/{scan_id}/symbols", params={"prefix": "Order"}).json()
+    assert [(item["kind"], item["name"]) for item in listed] == [
+        ("class", "OrderService"),
+        ("constructor", "OrderService"),
+        ("class", "OrderNote"),
+        ("class", "Order"),
+    ]
+    methods = client.get(f"/api/scans/{scan_id}/symbols", params={"prefix": "find", "kind": "method"}).json()
+    assert [item["name"] for item in methods] == ["findOrder"]
+    assert client.get(f"/api/scans/{scan_id}/symbols", params={"prefix": "Missing"}).json() == []
+    denied = client.get(
+        f"/api/scans/{scan_id}/symbols",
+        params={"prefix": "1Order"},
+        headers={"Accept-Language": "en"},
+    )
+    assert denied.status_code == 400
+    assert denied.json()["detail"] == "A symbol prefix must be an identifier"
+    fields = client.get(f"/api/scans/{scan_id}/symbols", params={"kind": "field"}).json()
+    assert [item["name"] for item in fields] == ["orderId", "name"]

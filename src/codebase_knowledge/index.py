@@ -395,6 +395,12 @@ class CodeIndex:
             return rows
         return [row for row in rows if row["kind"] == kind]
 
+    def find_symbols(self, prefix: str, kind: str | None = None) -> list[dict]:
+        """按符号名的前缀返回已经解析到的符号。比较区分大小写。空前缀或不是标识符时拒绝，不把全部符号当成结果。"""
+        if not isinstance(prefix, str) or not prefix.isidentifier():
+            raise ValueError("符号前缀必须是标识符")
+        return [row for row in self.symbols(kind) if row["name"].startswith(prefix)]
+
     def callers(self, name: str) -> list[dict]:
         """谁调用了这个名字。同一文件里对上方法名的是精确边，其余仍是推测。"""
         suffix = "." + name
