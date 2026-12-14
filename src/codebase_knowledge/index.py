@@ -425,6 +425,35 @@ class CodeIndex:
             raise ValueError("符号前缀必须是标识符")
         return [row for row in self.symbols(kind) if row["name"].startswith(prefix)]
 
+    def uncalled_methods(self) -> list[dict]:
+        """没有调用边指向的已解析方法。目标写成类型.方法，或没有限定名的方法名，都算被调用。"""
+        targets = {
+            rel["target"]
+            for rel in self.relations()
+            if rel.get("kind") == "calls" and isinstance(rel.get("target"), str)
+        }
+        rows = []
+        for item in self.types():
+            owner = item["name"]
+            for method in item.get("methods") or []:
+                name = method.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                if f"{owner}.{name}" in targets or name in targets:
+                    continue
+                rows.append(
+                    {
+                        "kind": "method",
+                        "name": name,
+                        "owner": owner,
+                        "path": item["path"],
+                        "line": method.get("line"),
+                        "status": "exact",
+                    }
+                )
+        rows.sort(key=lambda row: (row["path"], row["owner"], row["line"] or 0, row["name"]))
+        return rows
+
     def callers(self, name: str) -> list[dict]:
         """谁调用了这个名字。同一文件里对上方法名的是精确边，其余仍是推测。"""
         suffix = "." + name

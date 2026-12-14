@@ -507,3 +507,62 @@ def test_java_files_are_listed_by_import_degree():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/imports").json()
     assert listed == [{"path": "src/Many.java", "imports": 2, "status": "exact"}]
+
+
+UNCALLED = """
+public class OrderService {
+    public void save() { keep(); }
+    public void keep() {}
+    public void alone() {}
+}
+class Other {
+    public void save() {}
+    public void run() { other.save(); }
+}
+"""
+
+BARE = """
+public class Caller {
+    public void go() { save(); }
+}
+"""
+
+
+def test_methods_with_no_inbound_call_skip_unparsed_files():
+    index = CodeIndex()
+    index.add_file("src/OrderService.java", UNCALLED)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("src/models.py", "def save():\n    return 1\n")
+    rows = [(item["owner"], item["name"]) for item in index.uncalled_methods()]
+    assert rows == [
+        ("OrderService", "save"),
+        ("OrderService", "alone"),
+        ("Other", "save"),
+        ("Other", "run"),
+    ]
+    assert all(item["status"] == "exact" and item["kind"] == "method" for item in index.uncalled_methods())
+    assert all(item["path"] == "src/OrderService.java" for item in index.uncalled_methods())
+    keep = [item for item in index.uncalled_methods() if item["name"] == "keep"]
+    assert keep == []
+
+    index.add_file("src/Caller.java", BARE)
+    names = {(item["owner"], item["name"]) for item in index.uncalled_methods()}
+    assert ("OrderService", "save") not in names
+    assert ("Other", "save") not in names
+    assert ("Caller", "go") in names
+    assert ("OrderService", "alone") in names
+    assert ("OrderService", "keep") not in names
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/OrderService.java", "content": UNCALLED},
+                {"path": "src/Broken.java", "content": "public class {"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/uncalled").json()
+    assert [(item["owner"], item["name"]) for item in listed] == rows
