@@ -148,6 +148,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def static_methods(scan_id: str):
         return get_index(scan_id).static_methods()
 
+    @app.get("/api/scans/{scan_id}/python-enums")
+    def python_enums(scan_id: str):
+        return get_index(scan_id).python_enums()
+
     @app.get("/api/scans/{scan_id}/outline")
     def module_outline(scan_id: str):
         return {"markdown": outline(get_index(scan_id))}

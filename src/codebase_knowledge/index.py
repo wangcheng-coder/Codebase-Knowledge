@@ -577,6 +577,28 @@ def _frozen_flag(decorator) -> bool:
     return False
 
 
+_ENUM_BASES = {
+    "Enum",
+    "enum.Enum",
+    "IntEnum",
+    "enum.IntEnum",
+    "StrEnum",
+    "enum.StrEnum",
+    "Flag",
+    "enum.Flag",
+    "IntFlag",
+    "enum.IntFlag",
+}
+
+
+def _is_python_enum(node: ast.ClassDef) -> bool:
+    """只认写出来的 enum 基类。同名普通类不算。"""
+    for base in node.bases:
+        if _base_name(base) in _ENUM_BASES:
+            return True
+    return False
+
+
 def _is_protocol(node: ast.ClassDef) -> bool:
     """只认写出来的 Protocol 基类。同名普通类不算。"""
     for base in node.bases:
@@ -609,6 +631,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
     relations = []
     wildcard_imports = []
     protocols = []
+    python_enums = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom):
             continue
@@ -628,6 +651,15 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
                     continue
                 fields.append({"name": stmt.target.id, "line": stmt.lineno, "status": "exact"})
             protocols.append({"name": node.name, "line": node.lineno, "fields": fields, "status": "exact"})
+        if _is_python_enum(node):
+            members = []
+            for stmt in node.body:
+                if not isinstance(stmt, ast.Assign):
+                    continue
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name) and target.id:
+                        members.append({"name": target.id, "line": stmt.lineno, "status": "exact"})
+            python_enums.append({"name": node.name, "line": node.lineno, "members": members, "status": "exact"})
         annotations = []
         for decorator in node.decorator_list:
             name = _decorator_name(decorator)
@@ -680,6 +712,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
         "relations": relations,
         "wildcard_imports": wildcard_imports,
         "protocols": protocols,
+        "python_enums": python_enums,
     }, []
 
 
@@ -931,6 +964,29 @@ class CodeIndex:
             walk(node, [])
         found.sort(key=lambda row: tuple(row["packages"]))
         return found
+
+    def python_enums(self) -> list[dict]:
+        """列出已经解析的 Python 枚举和它的赋值成员。方法不算成员。解析失败的文件不补。"""
+        rows = []
+        for file in self.files:
+            if not file.get("parsed"):
+                continue
+            for item in file.get("python_enums") or []:
+                name = item.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                rows.append(
+                    {
+                        "kind": "enum",
+                        "name": name,
+                        "path": file["path"],
+                        "line": item.get("line"),
+                        "members": list(item.get("members") or []),
+                        "status": "exact",
+                    }
+                )
+        rows.sort(key=lambda row: (row["path"], row["line"] or 0, row["name"]))
+        return rows
 
     def static_methods(self) -> list[dict]:
         """列出已经解析的 static 方法。实例方法不算。解析失败的文件不补方法。"""

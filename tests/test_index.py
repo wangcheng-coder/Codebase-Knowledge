@@ -1028,3 +1028,38 @@ def test_static_methods_skip_instance_methods_and_broken_files():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/static-methods").json()
     assert [item["name"] for item in listed] == ["n", "hidden"]
+
+
+def test_python_enums_list_assigned_members_only():
+    source = "\n".join(
+        [
+            "import enum",
+            "class Color(enum.Enum):",
+            "    RED = 1",
+            "    BLUE = 2",
+            "    def label(self):",
+            "        return self.name",
+            "class Plain:",
+            "    RED = 1",
+            "class Access(enum.Flag):",
+            "    READ = 1",
+            "",
+        ]
+    )
+    index = CodeIndex()
+    index.add_file("src/colors.py", source)
+    index.add_file("src/Broken.py", "class Color(enum.Enum)\n")
+    rows = index.python_enums()
+    assert [item["name"] for item in rows] == ["Color", "Access"]
+    assert rows[0]["members"] == [
+        {"name": "RED", "line": source.splitlines().index("    RED = 1") + 1, "status": "exact"},
+        {"name": "BLUE", "line": source.splitlines().index("    BLUE = 2") + 1, "status": "exact"},
+    ]
+    assert [member["name"] for member in rows[1]["members"]] == ["READ"]
+    assert all(item["path"] == "src/colors.py" and item["kind"] == "enum" for item in rows)
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/colors.py", "content": source}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/python-enums").json()
+    assert [item["name"] for item in listed] == ["Color", "Access"]
