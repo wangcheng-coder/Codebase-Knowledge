@@ -108,6 +108,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return get_index(scan_id).symbols(kind or None)
 
+    @app.get("/api/scans/{scan_id}/imports")
+    def import_degrees(scan_id: str):
+        return get_index(scan_id).import_degrees()
+
     @app.get("/api/scans/{scan_id}/outline")
     def module_outline(scan_id: str):
         return {"markdown": outline(get_index(scan_id))}

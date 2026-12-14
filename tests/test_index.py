@@ -468,3 +468,42 @@ def test_java_method_override_and_deprecated_come_from_source():
     page = client.get(f"/api/scans/{scan_id}/outline").json()["markdown"]
     assert "method `save` @Override @Deprecated" in page
     assert "解析失败，没有记录符号" in page
+
+
+def test_java_files_are_listed_by_import_degree():
+    many = "import java.util.List;\nimport java.util.Map;\npublic class Many {}\n"
+    star = "import java.util.*;\npublic class Star {}\n"
+    none = "public class None {}\n"
+    same = "import java.util.Set;\npublic class Same {}\n"
+    index = CodeIndex()
+    index.add_file("src/b/Same.java", same)
+    index.add_file("src/Many.java", many)
+    index.add_file("src/a/Star.java", star)
+    index.add_file("src/None.java", none)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("src/models.py", "import os\n")
+    index.add_file("src/OrderMapper.xml", "<mapper namespace='demo.OrderMapper'></mapper>")
+    rows = index.import_degrees()
+    assert rows == [
+        {"path": "src/Many.java", "imports": 2, "status": "exact"},
+        {"path": "src/a/Star.java", "imports": 1, "status": "exact"},
+        {"path": "src/b/Same.java", "imports": 1, "status": "exact"},
+        {"path": "src/None.java", "imports": 0, "status": "exact"},
+    ]
+    assert all(row["path"].endswith(".java") for row in rows)
+    assert "src/Broken.java" not in {row["path"] for row in rows}
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/Many.java", "content": many},
+                {"path": "src/Broken.java", "content": "public class {"},
+                {"path": "src/models.py", "content": "import os\n"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/imports").json()
+    assert listed == [{"path": "src/Many.java", "imports": 2, "status": "exact"}]

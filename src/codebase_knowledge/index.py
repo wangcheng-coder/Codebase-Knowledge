@@ -408,6 +408,17 @@ class CodeIndex:
             return rows
         return [row for row in rows if row["kind"] == kind]
 
+    def import_degrees(self) -> list[dict]:
+        """按本文件写出的 import 条数从多到少列出已解析的 Java 文件。解析失败的文件不计入。"""
+        rows = []
+        for file in self.files:
+            if not file.get("parsed") or not str(file.get("path") or "").endswith(".java"):
+                continue
+            count = sum(1 for rel in file.get("relations") or [] if rel.get("kind") == "imports")
+            rows.append({"path": file["path"], "imports": count, "status": "exact"})
+        rows.sort(key=lambda row: (-row["imports"], row["path"]))
+        return rows
+
     def find_symbols(self, prefix: str, kind: str | None = None) -> list[dict]:
         """按符号名的前缀返回已经解析到的符号。比较区分大小写。空前缀或不是标识符时拒绝，不把全部符号当成结果。"""
         if not isinstance(prefix, str) or not prefix.isidentifier():
