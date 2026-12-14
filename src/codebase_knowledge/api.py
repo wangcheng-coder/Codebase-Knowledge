@@ -120,6 +120,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def uncalled_methods(scan_id: str):
         return get_index(scan_id).uncalled_methods()
 
+    @app.get("/api/scans/{scan_id}/unused-private")
+    def unused_private_methods(scan_id: str):
+        return get_index(scan_id).unused_private_methods()
+
     @app.get("/api/scans/{scan_id}/duplicates")
     def duplicate_methods(scan_id: str):
         return get_index(scan_id).duplicate_methods()

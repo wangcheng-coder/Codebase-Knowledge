@@ -711,3 +711,52 @@ def test_parsed_files_are_ranked_by_source_lines():
         ("src/b/LongFile.java", 5),
         ("src/a/Short.java", 3),
     ]
+
+
+PRIVATE = """
+public class OrderService {
+    private void hidden() {}
+    public void open() { hidden(); }
+    private void unused() {}
+    void packageVisible() {}
+}
+class Other {
+    private void hidden() {}
+    public void open() {}
+}
+"""
+
+
+def test_unused_private_methods_skip_public_and_called_methods():
+    index = CodeIndex()
+    index.add_file("src/OrderService.java", PRIVATE)
+    index.add_file("src/Broken.java", "public class {")
+    index.add_file("src/models.py", "class Box:\n    def hidden(self):\n        return 1\n")
+    rows = [(item["owner"], item["name"]) for item in index.unused_private_methods()]
+    assert rows == [("OrderService", "unused"), ("Other", "hidden")]
+    assert all(item["status"] == "exact" and item["kind"] == "method" for item in index.unused_private_methods())
+    assert all(item["path"] == "src/OrderService.java" for item in index.unused_private_methods())
+    names = {item["name"] for item in index.unused_private_methods()}
+    assert "open" not in names
+    assert "packageVisible" not in names
+    assert "hidden" in names
+    service = index.find_type("OrderService")[0]
+    flags = {item["name"]: item["private"] for item in service["methods"]}
+    assert flags["hidden"] is True
+    assert flags["open"] is False
+    assert flags["unused"] is True
+    assert flags["packageVisible"] is False
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/OrderService.java", "content": PRIVATE},
+                {"path": "src/Broken.java", "content": "public class {"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/unused-private").json()
+    assert [(item["owner"], item["name"]) for item in listed] == rows

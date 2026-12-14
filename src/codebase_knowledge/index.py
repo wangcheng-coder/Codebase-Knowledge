@@ -124,6 +124,7 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
                 "route": route,
                 "override": markers["override"],
                 "deprecated": markers["deprecated"],
+                "private": "private" in set(method.modifiers or []),
             })
         entry = {
             "kind": kind,
@@ -462,6 +463,37 @@ class CodeIndex:
         for item in self.types():
             owner = item["name"]
             for method in item.get("methods") or []:
+                name = method.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                if f"{owner}.{name}" in targets or name in targets:
+                    continue
+                rows.append(
+                    {
+                        "kind": "method",
+                        "name": name,
+                        "owner": owner,
+                        "path": item["path"],
+                        "line": method.get("line"),
+                        "status": "exact",
+                    }
+                )
+        rows.sort(key=lambda row: (row["path"], row["owner"], row["line"] or 0, row["name"]))
+        return rows
+
+    def unused_private_methods(self) -> list[dict]:
+        """private 方法里，没有调用边指向的那些。公开方法和包内方法不算。解析失败的文件不补方法。"""
+        targets = {
+            rel["target"]
+            for rel in self.relations()
+            if rel.get("kind") == "calls" and isinstance(rel.get("target"), str)
+        }
+        rows = []
+        for item in self.types():
+            owner = item["name"]
+            for method in item.get("methods") or []:
+                if method.get("private") is not True:
+                    continue
                 name = method.get("name")
                 if not isinstance(name, str) or not name:
                     continue
