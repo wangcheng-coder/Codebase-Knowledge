@@ -1,7 +1,8 @@
-"""Java 源码索引。解析成功的符号是事实，方法调用在没有类型绑定前标成推测。"""
+"""源码索引。解析成功的符号是事实，方法调用在没有类型绑定前标成推测。"""
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sqlite3
@@ -202,6 +203,108 @@ def _call_edge(owner: str, call, methods_by_type: dict[str, set[str]], duplicate
     return target, "inferred"
 
 
+def _decorator_name(node) -> str | None:
+    current = node.func if isinstance(node, ast.Call) else node
+    if isinstance(current, ast.Name):
+        return current.id
+    if isinstance(current, ast.Attribute):
+        return current.attr
+    return None
+
+
+def _dotted_name(node) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _dotted_name(node.value)
+        if prefix:
+            return f"{prefix}.{node.attr}"
+    return None
+
+
+def _base_name(node) -> str | None:
+    if isinstance(node, ast.Subscript):
+        return _base_name(node.value)
+    return _dotted_name(node)
+
+
+def _annotation_root(annotation) -> str | None:
+    node = annotation
+    while isinstance(node, ast.Subscript):
+        node = node.value
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _annotation_skipped(annotation) -> bool:
+    """ClassVar 和 InitVar 不是实例字段。"""
+    if annotation is None:
+        return True
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        text = annotation.value.replace(" ", "")
+        return text in {"ClassVar", "InitVar"} or text.startswith(
+            ("ClassVar[", "InitVar[", "typing.ClassVar", "dataclasses.InitVar")
+        )
+    return _annotation_root(annotation) in {"ClassVar", "InitVar"}
+
+
+def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
+    """只记录源码里写出来的 dataclass 字段。语法错误不编造符号。"""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError) as exc:
+        message = getattr(exc, "msg", None) or (str(exc).splitlines() or [exc.__class__.__name__])[0]
+        return {"path": path, "parsed": False, "types": [], "relations": []}, [ParseIssue(path, message).to_dict()]
+    types = []
+    relations = []
+    for node in [item for item in ast.walk(tree) if isinstance(item, ast.ClassDef)]:
+        annotations = []
+        for decorator in node.decorator_list:
+            name = _decorator_name(decorator)
+            if name and name not in annotations:
+                annotations.append(name)
+        if "dataclass" not in annotations:
+            continue
+        fields = []
+        for stmt in node.body:
+            if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                continue
+            if _annotation_skipped(stmt.annotation):
+                continue
+            fields.append({"name": stmt.target.id, "line": stmt.lineno, "status": "exact"})
+        extended = []
+        for base in node.bases:
+            label = _base_name(base)
+            if label and label not in extended:
+                extended.append(label)
+        if len(extended) == 1:
+            extends = extended[0]
+        elif extended:
+            extends = extended
+        else:
+            extends = None
+        types.append({
+            "kind": "class",
+            "name": node.name,
+            "line": node.lineno,
+            "annotations": annotations,
+            "roles": ["dataclass"],
+            "implements": [],
+            "methods": [],
+            "fields": fields,
+            "constructors": [],
+            "constants": [],
+            "status": "exact",
+            "extends": extends,
+        })
+        for name in extended:
+            relations.append(_rel(path, node.name, "extends", name, node.lineno, "exact"))
+    return {"path": path, "parsed": True, "types": types, "relations": relations}, []
+
+
 def _symbol(kind: str, name: str, owner: str | None, path: str, line: int | None) -> dict:
     return {"kind": kind, "name": name, "owner": owner, "path": path, "line": line, "status": "exact"}
 
@@ -229,12 +332,18 @@ class CodeIndex:
             self.files.append(parsed)
             self.issues.extend(issues)
             return
+        if path.endswith(".py"):
+            parsed, issues = parse_python(path, source)
+            parsed.setdefault("relations", [])
+            self.files.append(parsed)
+            self.issues.extend(issues)
+            return
         if path.endswith(".xml"):
             parsed, issues = parse_mapper_xml(path, source)
             self.files.append(parsed)
             self.issues.extend(issues)
             return
-        self.files.append({"path": path, "parsed": False, "types": [], "relations": [], "skipped": "不是 Java 或 Mapper XML"})
+        self.files.append({"path": path, "parsed": False, "types": [], "relations": [], "skipped": "不是 Java、Python 或 Mapper XML"})
 
     def types(self) -> list[dict]:
         rows = []

@@ -120,7 +120,7 @@ def test_enum_symbols_and_outline_skip_broken_files():
     assert "解析失败，没有记录符号" in broken
     assert "OPEN" not in broken
     skipped = text.split("## README.md", 1)[1]
-    assert "不是 Java 或 Mapper XML" in skipped
+    assert "不是 Java、Python 或 Mapper XML" in skipped
     assert "OPEN" not in skipped
 
     client = TestClient(create_app())
@@ -200,3 +200,119 @@ def test_same_file_method_calls_become_exact_edges():
 
     edges = [edge for edge in structure(index)["edges"] if edge["kind"] == "calls" and edge["status"] == "exact"]
     assert {edge["target"] for edge in edges} == {"OrderService.save", "OrderService.note", "Other.save", "Ping.ping"}
+
+
+PY_SAMPLE = '''
+import dataclasses
+from dataclasses import dataclass, field
+from typing import ClassVar
+
+@dataclass(frozen=True)
+class Order:
+    id: int
+    name: str = "draft"
+    tags: list[str] = field(default_factory=list)
+    secret: ClassVar[str] = "no"
+    note: "ClassVar[int]" = 1
+    debug = True
+
+    def label(self) -> str:
+        return self.name
+
+@dataclass
+class Child(Order):
+    extra: int
+
+class Plain:
+    id: int
+
+@dataclasses.dataclass
+class Shipment:
+    code: str
+
+@dataclass
+class Empty:
+    """nothing"""
+
+def factory():
+    @dataclass
+    class Hidden:
+        secret_field: int
+        skip: InitVar[str]
+'''
+
+
+def test_python_dataclass_fields_are_exact_symbols():
+    index = CodeIndex()
+    index.add_file("src/models.py", PY_SAMPLE)
+    index.add_file("src/plain_only.py", "class Plain:\n    id: int\n")
+    index.add_file("src/empty.py", "")
+    index.add_file("src/broken.py", "class @:\n")
+    summary = index.summary()
+    assert summary["parsed_files"] == 3
+    assert summary["parse_errors"] == 1
+    order = index.find_type("Order")[0]
+    assert order["roles"] == ["dataclass"]
+    assert order["annotations"] == ["dataclass"]
+    assert order["status"] == "exact"
+    assert [item["name"] for item in order["fields"]] == ["id", "name", "tags"]
+    assert order["fields"][0]["line"] == PY_SAMPLE.splitlines().index("    id: int") + 1
+    assert order["fields"][0]["status"] == "exact"
+    assert index.symbols("method") == []
+    child = index.find_type("Child")[0]
+    assert [item["name"] for item in child["fields"]] == ["extra"]
+    assert child["extends"] == "Order"
+    assert index.find_type("Plain") == []
+    assert index.find_type("Empty")[0]["fields"] == []
+    hidden = index.find_type("Hidden")[0]
+    assert [item["name"] for item in hidden["fields"]] == ["secret_field"]
+    shipment = index.find_type("Shipment")[0]
+    assert shipment["annotations"] == ["dataclass"]
+    assert [item["name"] for item in shipment["fields"]] == ["code"]
+    by_owner = {}
+    for item in index.symbols("field"):
+        assert item["status"] == "exact"
+        by_owner.setdefault(item["owner"], []).append(item["name"])
+    assert by_owner["Order"] == ["id", "name", "tags"]
+    assert "secret" not in by_owner["Order"]
+    assert "note" not in by_owner["Order"]
+    assert "debug" not in by_owner["Order"]
+    assert by_owner["Hidden"] == ["secret_field"]
+    assert all(item["path"] != "src/plain_only.py" for item in index.symbols())
+    extends = [rel for rel in index.relations("exact") if rel["kind"] == "extends"]
+    assert extends[0]["source"] == "Child"
+    assert extends[0]["target"] == "Order"
+    text = outline(index)
+    assert "field `id`" in text
+    assert "field `extra`" in text
+    assert "class `Plain`" not in text
+    assert "field `secret`" not in text
+    assert "method `label`" not in text
+    plain = text.split("## src/plain_only.py", 1)[1]
+    assert "没有解析到类型" in plain
+    assert "field `id`" not in plain
+    broken = text.split("## src/broken.py", 1)[1]
+    assert "解析失败，没有记录符号" in broken
+    assert "secret_field" not in broken
+    assert index.issues[0]["path"] == "src/broken.py"
+
+    client = TestClient(create_app())
+    created = client.post(
+        "/api/scans",
+        json={
+            "files": [
+                {"path": "src/models.py", "content": PY_SAMPLE},
+                {"path": "src/broken.py", "content": "class @:\n"},
+            ]
+        },
+    )
+    assert created.status_code == 200
+    body = created.json()
+    assert body["summary"]["parsed_files"] == 1
+    assert body["summary"]["parse_errors"] == 1
+    scan_id = body["id"]
+    listed = client.get(f"/api/scans/{scan_id}/symbols", params={"kind": "field"}).json()
+    assert [item["name"] for item in listed if item["owner"] == "Order"] == ["id", "name", "tags"]
+    page = client.get(f"/api/scans/{scan_id}/outline").json()["markdown"]
+    assert "field `code`" in page
+    assert "class `Plain`" not in page
