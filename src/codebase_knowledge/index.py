@@ -73,15 +73,233 @@ def _type_members(node):
     return list(node.body or []), []
 
 
-SYMBOL_KINDS = ("class", "interface", "enum", "method", "field", "constructor", "constant")
+SYMBOL_KINDS = ("class", "interface", "enum", "record", "method", "field", "constructor", "constant")
+
+
+_RECORD_MODIFIERS = {"public", "protected", "private", "static", "final", "transient"}
+
+
+def _skip_java_string(source: str, start: int) -> int:
+    quote = source[start]
+    i = start + 1
+    while i < len(source):
+        if source[i] == "\\":
+            i += 2
+            continue
+        if source[i] == quote:
+            return i + 1
+        i += 1
+    return len(source)
+
+
+def _match_closer(source: str, open_at: int, opener: str, closer: str) -> int | None:
+    depth = 0
+    i = open_at
+    while i < len(source):
+        if source.startswith("//", i):
+            newline = source.find("\n", i)
+            i = len(source) if newline < 0 else newline + 1
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            i = len(source) if end < 0 else end + 2
+            continue
+        if source[i] in "\"'":
+            i = _skip_java_string(source, i)
+            continue
+        if source[i] == opener:
+            depth += 1
+        elif source[i] == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _split_record_params(params: str) -> list[str] | None:
+    if not params.strip():
+        return []
+    parts = []
+    depth = 0
+    start = 0
+    i = 0
+    while i < len(params):
+        if params.startswith("//", i):
+            newline = params.find("\n", i)
+            i = len(params) if newline < 0 else newline + 1
+            continue
+        if params[i] in "\"'":
+            i = _skip_java_string(params, i)
+            continue
+        if params[i] in "<([":
+            depth += 1
+        elif params[i] in ">)]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif params[i] == "," and depth == 0:
+            piece = params[start:i].strip()
+            if not piece:
+                return None
+            parts.append(piece)
+            start = i + 1
+        i += 1
+    if depth != 0:
+        return None
+    piece = params[start:].strip()
+    if not piece:
+        return None
+    parts.append(piece)
+    return parts
+
+
+def _strip_annotation(text: str) -> str | None:
+    if not text.startswith("@"):
+        return text
+    i = 1
+    while i < len(text) and (text[i].isalnum() or text[i] in "._"):
+        i += 1
+    if i < len(text) and text[i] == "(":
+        end = _match_closer(text, i, "(", ")")
+        if end is None:
+            return None
+        i = end + 1
+    return text[i:]
+
+
+def _component_name(text: str) -> str | None:
+    current = text.strip()
+    if not current:
+        return None
+    while True:
+        current = current.strip()
+        if current.startswith("@"):
+            current = _strip_annotation(current)
+            if current is None:
+                return None
+            continue
+        pieces = current.split(None, 1)
+        if pieces and pieces[0] in _RECORD_MODIFIERS and len(pieces) == 2:
+            current = pieces[1]
+            continue
+        break
+    if current.endswith("..."):
+        current = current[:-3].strip()
+    matched = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", current)
+    if not matched:
+        return None
+    name = matched.group(1)
+    if name in _RECORD_MODIFIERS or not current[: matched.start()].strip():
+        return None
+    return name
+
+
+def _record_components(params: str, source: str, params_offset: int) -> list[dict] | None:
+    parts = _split_record_params(params)
+    if parts is None:
+        return None
+    components = []
+    cursor = params_offset
+    for part in parts:
+        idx = source.find(part, cursor)
+        if idx < 0:
+            return None
+        name = _component_name(part)
+        if name is None:
+            return None
+        name_at = part.rfind(name)
+        components.append(
+            {
+                "name": name,
+                "line": source.count("\n", 0, idx + name_at) + 1,
+                "status": "exact",
+                "component": True,
+            }
+        )
+        cursor = idx + len(part)
+    return components
+
+
+def _lift_records(source: str) -> tuple[str, list[dict]] | None:
+    """把 record 头换成同等长度的 class，并单独记下组件。认不出组件时返回 None，不编造。"""
+    chars = list(source)
+    records = []
+    i = 0
+    n = len(source)
+    changed = False
+    while i < n:
+        if source.startswith("//", i):
+            newline = source.find("\n", i)
+            i = n if newline < 0 else newline + 1
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        if source[i] in "\"'":
+            i = _skip_java_string(source, i)
+            continue
+        if source[i].isalpha() or source[i] == "_":
+            start = i
+            while i < n and (source[i].isalnum() or source[i] == "_"):
+                i += 1
+            if source[start:i] != "record":
+                continue
+            if start > 0 and (source[start - 1].isalnum() or source[start - 1] == "_"):
+                continue
+            j = i
+            while j < n and source[j] in " \t\r\n":
+                j += 1
+            name_start = j
+            if j >= n or not (source[j].isalpha() or source[j] == "_"):
+                continue
+            while j < n and (source[j].isalnum() or source[j] == "_"):
+                j += 1
+            name = source[name_start:j]
+            k = j
+            while k < n and source[k] in " \t\r\n":
+                k += 1
+            if k >= n or source[k] != "(":
+                continue
+            end_paren = _match_closer(source, k, "(", ")")
+            if end_paren is None:
+                return None
+            components = _record_components(source[k + 1 : end_paren], source, k + 1)
+            if components is None:
+                return None
+            records.append({"name": name, "line": source.count("\n", 0, name_start) + 1, "components": components})
+            chars[start : start + 6] = list("class ")
+            for pos in range(k, end_paren + 1):
+                if chars[pos] != "\n":
+                    chars[pos] = " "
+            changed = True
+            i = end_paren + 1
+            continue
+        i += 1
+    if not changed:
+        return None
+    return "".join(chars), records
 
 
 def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
     """返回一个文件的符号和关系。解析失败时不编造符号。"""
+    lifted: list[dict] = []
     try:
         tree = javalang.parse.parse(source)
     except (JavaSyntaxError, javalang.tokenizer.LexerError, TypeError, ValueError) as exc:
-        return {"path": path, "parsed": False, "types": []}, [ParseIssue(path, (str(exc).splitlines() or [exc.__class__.__name__])[0]).to_dict()]
+        lifted_try = _lift_records(source)
+        rewritten = None
+        if lifted_try is not None:
+            rewritten, lifted = lifted_try
+            try:
+                tree = javalang.parse.parse(rewritten)
+            except (JavaSyntaxError, javalang.tokenizer.LexerError, TypeError, ValueError):
+                tree = None
+        else:
+            tree = None
+        if tree is None:
+            return {"path": path, "parsed": False, "types": []}, [ParseIssue(path, (str(exc).splitlines() or [exc.__class__.__name__])[0]).to_dict()]
 
     types = []
     relations = []
@@ -165,6 +383,36 @@ def parse_java(path: str, source: str) -> tuple[dict, list[dict]]:
         target = getattr(imp, "path", None)
         if isinstance(target, str) and target:
             relations.append(_rel(path, path, "imports", target, _line(imp), "exact"))
+    if lifted:
+        replaced = []
+        for record in lifted:
+            previous = next((item for item in types if item["name"] == record["name"]), None)
+            component_names = {item["name"] for item in record["components"]}
+            extra_fields = []
+            if previous:
+                extra_fields = [
+                    field
+                    for field in previous.get("fields") or []
+                    if field.get("name") not in component_names
+                ]
+            entry = {
+                "kind": "record",
+                "name": record["name"],
+                "line": record["line"],
+                "annotations": (previous or {}).get("annotations") or [],
+                "roles": (previous or {}).get("roles") or [],
+                "implements": (previous or {}).get("implements") or [],
+                "methods": (previous or {}).get("methods") or [],
+                "fields": list(record["components"]) + extra_fields,
+                "constructors": (previous or {}).get("constructors") or [],
+                "constants": (previous or {}).get("constants") or [],
+                "status": "exact",
+                "extends": None if previous is None else previous.get("extends"),
+            }
+            replaced.append(entry)
+        names = {item["name"] for item in lifted}
+        types = [item for item in types if item["name"] not in names]
+        types.extend(replaced)
     return {"path": path, "parsed": True, "types": types, "relations": relations}, []
 
 
@@ -420,6 +668,8 @@ class CodeIndex:
                     row = _symbol(member_kind, member["name"], item["name"], item["path"], member.get("line"))
                     if "frozen" in member:
                         row["frozen"] = bool(member["frozen"])
+                    if member.get("component") is True:
+                        row["component"] = True
                     rows.append(row)
         if kind is None:
             return rows
@@ -816,8 +1066,9 @@ def outline(index: CodeIndex) -> str:
                         marks.append("@Deprecated")
                     if member.get("frozen") is True:
                         marks.append("frozen")
+                    shown = "component" if key == "fields" and member.get("component") is True else label
                     suffix = f" {' '.join(marks)}" if marks else ""
-                    lines.append(f"  - {label} `{member['name']}`{suffix}")
+                    lines.append(f"  - {shown} `{member['name']}`{suffix}")
         for stmt in file.get("statements") or []:
             wrote = True
             lines.append(f"- {stmt['operation']} `{stmt['id']}`")

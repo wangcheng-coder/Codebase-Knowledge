@@ -760,3 +760,74 @@ def test_unused_private_methods_skip_public_and_called_methods():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/unused-private").json()
     assert [(item["owner"], item["name"]) for item in listed] == rows
+
+
+RECORDS = """
+package demo;
+
+public class Box {
+    private String id;
+    public String id() { return id; }
+}
+
+public record Point(int x, String name) {}
+
+record Order(
+    String id,
+    int qty
+) {}
+
+record Empty() {}
+"""
+
+
+def test_java_record_components_are_exact_and_broken_files_add_none():
+    index = CodeIndex()
+    index.add_file("src/Records.java", RECORDS)
+    index.add_file("src/Broken.java", "public record Point(int x) {}\npublic class {\n")
+    index.add_file("src/Bad.java", "public record Point(List<String name) {}\n")
+    index.add_file("src/Note.java", "public class Note {\n    String text = \"record Ghost(int z)\";\n}\n")
+
+    point = index.find_type("Point")[0]
+    point_line = RECORDS.splitlines().index("public record Point(int x, String name) {}") + 1
+    assert point["kind"] == "record"
+    assert point["status"] == "exact"
+    assert point["line"] == point_line
+    assert [(item["name"], item["line"], item["component"]) for item in point["fields"]] == [
+        ("x", point_line, True),
+        ("name", point_line, True),
+    ]
+    order = index.find_type("Order")[0]
+    assert [(item["name"], item["line"]) for item in order["fields"]] == [
+        ("id", RECORDS.splitlines().index("    String id,") + 1),
+        ("qty", RECORDS.splitlines().index("    int qty") + 1),
+    ]
+    assert index.find_type("Empty")[0]["kind"] == "record"
+    assert index.find_type("Empty")[0]["fields"] == []
+    box = index.find_type("Box")[0]
+    assert box["kind"] == "class"
+    assert box["fields"][0]["name"] == "id"
+    assert "component" not in box["fields"][0]
+    assert [item["name"] for item in box["methods"]] == ["id"]
+    assert index.find_type("Ghost") == []
+    assert all(item["path"] == "src/Records.java" for item in index.symbols("record"))
+    assert {item["name"] for item in index.symbols("record")} == {"Point", "Order", "Empty"}
+    components = [item for item in index.symbols("field") if item.get("component") is True]
+    assert {(item["owner"], item["name"]) for item in components} == {
+        ("Point", "x"),
+        ("Point", "name"),
+        ("Order", "id"),
+        ("Order", "qty"),
+    }
+    assert index.issues
+    assert {item["path"] for item in index.issues} >= {"src/Broken.java", "src/Bad.java"}
+    text = outline(index)
+    assert "record `Point`" in text
+    assert "component `x`" in text
+    assert "record `Ghost`" not in text
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/Records.java", "content": RECORDS}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/symbols", params={"kind": "record"}).json()
+    assert {item["name"] for item in listed} == {"Point", "Order", "Empty"}
