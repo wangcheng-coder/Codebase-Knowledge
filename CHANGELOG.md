@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.24
+
+- 可以列出继承 `Protocol`、`typing.Protocol` 或 `typing_extensions.Protocol` 的类。字段只认类体里的标注，`ClassVar` 和 `InitVar` 不算。没有这个基类的类、以及解析失败的文件，都不列入。
+
 ## 0.1.23
 
 - 可以列出已经解析文件里的通配符 import。Java 的 `import 包.*` 和 `import static 类型.*` 都会列出，并标出是不是 static。Python 的 `from 模块 import *` 也列出。具体名字的 import、没写模块名的相对星号，以及解析失败的文件，都不列入。

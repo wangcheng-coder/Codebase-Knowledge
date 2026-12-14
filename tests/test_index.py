@@ -922,3 +922,50 @@ def test_wildcard_imports_come_only_from_parsed_files():
     assert created.status_code == 200
     listed = client.get(f"/api/scans/{created.json()['id']}/wildcard-imports").json()
     assert [item["target"] for item in listed] == ["java.util", "java.lang.Math"]
+
+
+def test_python_protocols_list_annotated_fields_only():
+    source = "\n".join(
+        [
+            "from typing import Protocol, ClassVar",
+            "class Reader(Protocol):",
+            "    name: str",
+            "    token: ClassVar[str]",
+            "    def read(self) -> str: ...",
+            "class Box:",
+            "    name: str",
+            "class Named(typing.Protocol):",
+            "    label: str",
+            "",
+        ]
+    )
+    index = CodeIndex()
+    index.add_file("src/models.py", source)
+    index.add_file("src/Broken.py", "class Reader(Protocol)\n")
+    index.add_file("src/Demo.java", "public class Reader {}\n")
+    rows = index.protocols()
+    assert rows == [
+        {
+            "kind": "protocol",
+            "name": "Reader",
+            "path": "src/models.py",
+            "line": source.splitlines().index("class Reader(Protocol):") + 1,
+            "fields": [{"name": "name", "line": source.splitlines().index("    name: str") + 1, "status": "exact"}],
+            "status": "exact",
+        },
+        {
+            "kind": "protocol",
+            "name": "Named",
+            "path": "src/models.py",
+            "line": source.splitlines().index("class Named(typing.Protocol):") + 1,
+            "fields": [{"name": "label", "line": source.splitlines().index("    label: str") + 1, "status": "exact"}],
+            "status": "exact",
+        },
+    ]
+    assert all(item["path"] == "src/models.py" for item in rows)
+
+    client = TestClient(create_app())
+    created = client.post("/api/scans", json={"files": [{"path": "src/models.py", "content": source}]})
+    assert created.status_code == 200
+    listed = client.get(f"/api/scans/{created.json()['id']}/protocols").json()
+    assert [item["name"] for item in listed] == ["Reader", "Named"]

@@ -543,6 +543,15 @@ def _frozen_flag(decorator) -> bool:
     return False
 
 
+def _is_protocol(node: ast.ClassDef) -> bool:
+    """只认写出来的 Protocol 基类。同名普通类不算。"""
+    for base in node.bases:
+        label = _base_name(base)
+        if label in {"Protocol", "typing.Protocol", "typing_extensions.Protocol"}:
+            return True
+    return False
+
+
 def _annotation_skipped(annotation) -> bool:
     """ClassVar 和 InitVar 不是实例字段。"""
     if annotation is None:
@@ -565,6 +574,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
     types = []
     relations = []
     wildcard_imports = []
+    protocols = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom):
             continue
@@ -575,6 +585,15 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
             continue
         wildcard_imports.append({"target": module, "line": node.lineno, "static": False})
     for node in [item for item in ast.walk(tree) if isinstance(item, ast.ClassDef)]:
+        if _is_protocol(node):
+            fields = []
+            for stmt in node.body:
+                if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                    continue
+                if _annotation_skipped(stmt.annotation):
+                    continue
+                fields.append({"name": stmt.target.id, "line": stmt.lineno, "status": "exact"})
+            protocols.append({"name": node.name, "line": node.lineno, "fields": fields, "status": "exact"})
         annotations = []
         for decorator in node.decorator_list:
             name = _decorator_name(decorator)
@@ -626,6 +645,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
         "types": types,
         "relations": relations,
         "wildcard_imports": wildcard_imports,
+        "protocols": protocols,
     }, []
 
 
@@ -877,6 +897,29 @@ class CodeIndex:
             walk(node, [])
         found.sort(key=lambda row: tuple(row["packages"]))
         return found
+
+    def protocols(self) -> list[dict]:
+        """列出已经解析文件里继承 Protocol 的类。语法错误的文件不补。"""
+        rows = []
+        for file in self.files:
+            if not file.get("parsed"):
+                continue
+            for item in file.get("protocols") or []:
+                name = item.get("name")
+                if not isinstance(name, str) or not name:
+                    continue
+                rows.append(
+                    {
+                        "kind": "protocol",
+                        "name": name,
+                        "path": file["path"],
+                        "line": item.get("line"),
+                        "fields": list(item.get("fields") or []),
+                        "status": "exact",
+                    }
+                )
+        rows.sort(key=lambda row: (row["path"], row["line"] or 0, row["name"]))
+        return rows
 
     def wildcard_imports(self) -> list[dict]:
         """列出已经解析文件里的通配符 import。解析失败的文件不补。"""
