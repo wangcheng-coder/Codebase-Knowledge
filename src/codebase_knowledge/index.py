@@ -1287,7 +1287,7 @@ def parse_mapper_xml(path: str, source: str) -> tuple[dict, list[dict]]:
         return {"path": path, "parsed": False, "types": [], "relations": [], "statements": []}, [
             ParseIssue(path, str(exc).splitlines()[0]).to_dict()
         ]
-    if not root.tag.endswith("mapper"):
+    if root.tag.rsplit("}", 1)[-1] != "mapper":
         return {"path": path, "parsed": False, "types": [], "relations": [], "statements": []}, [
             ParseIssue(path, "根节点不是 mapper").to_dict()
         ]
