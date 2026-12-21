@@ -561,17 +561,6 @@ def _base_name(node) -> str | None:
     return _dotted_name(node)
 
 
-def _annotation_root(annotation) -> str | None:
-    node = annotation
-    while isinstance(node, ast.Subscript):
-        node = node.value
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
-
-
 def _frozen_flag(decorator) -> bool:
     """只有字面量 frozen=True 记成冻结。其他写法不当成冻结。"""
     if not isinstance(decorator, ast.Call):
@@ -615,16 +604,23 @@ def _is_protocol(node: ast.ClassDef) -> bool:
     return False
 
 
-def _annotation_skipped(annotation) -> bool:
-    """ClassVar 和 InitVar 不是实例字段。"""
+_NON_INSTANCE_ANNOTATIONS = {
+    "ClassVar", "typing.ClassVar", "typing_extensions.ClassVar",
+    "InitVar", "dataclasses.InitVar",
+}
+
+
+def _annotation_skipped(annotation, *, dataclass_field: bool = False) -> bool:
     if annotation is None:
         return True
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        text = annotation.value.replace(" ", "")
-        return text in {"ClassVar", "InitVar"} or text.startswith(
-            ("ClassVar[", "InitVar[", "typing.ClassVar", "dataclasses.InitVar")
-        )
-    return _annotation_root(annotation) in {"ClassVar", "InitVar"}
+        # Inspect the named outer type only, without evaluating a forward reference.
+        name = annotation.value.partition("[")[0].strip()
+    else:
+        name = _base_name(annotation)
+    return name in _NON_INSTANCE_ANNOTATIONS or (
+        dataclass_field and name in {"KW_ONLY", "dataclasses.KW_ONLY"}
+    )
 
 
 def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
@@ -682,7 +678,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
         for stmt in node.body:
             if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                 continue
-            if _annotation_skipped(stmt.annotation):
+            if _annotation_skipped(stmt.annotation, dataclass_field=True):
                 continue
             fields.append({"name": stmt.target.id, "line": stmt.lineno, "status": "exact", "frozen": frozen})
         extended = []
