@@ -595,6 +595,16 @@ def _is_python_enum(node: ast.ClassDef) -> bool:
     return False
 
 
+def _enum_member_spelling(name: str) -> bool:
+    # Dunder metadata, private class attributes and Enum's reserved _sunder_
+    # controls aren't members. A plain leading underscore *can* be a member.
+    if name.startswith("__") and not name.endswith("__"):
+        return False
+    if len(name) > 4 and name.startswith("__") and name.endswith("__"):
+        return name[2] == "_" or name[-3] == "_"
+    return not (len(name) > 2 and name[0] == name[-1] == "_" and name[1] != "_" and name[-2] != "_")
+
+
 def _enum_ignored_names(node: ast.ClassDef) -> set[str]:
     """Recognize literal Enum._ignore_ declarations without executing source."""
     ignored = {"_ignore_"}
@@ -686,7 +696,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
                 else:
                     continue
                 for target in targets:
-                    if isinstance(target, ast.Name) and target.id not in ignored:
+                    if isinstance(target, ast.Name) and target.id not in ignored and _enum_member_spelling(target.id):
                         members.append({"name": target.id, "line": stmt.lineno, "status": "exact"})
             python_enums.append({"name": node.name, "line": node.lineno, "members": members, "status": "exact"})
         annotations = []
