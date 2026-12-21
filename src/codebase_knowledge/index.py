@@ -1336,7 +1336,12 @@ def _mapping(method) -> tuple[str | None, str | None]:
 
 def _annotation_text(element) -> str | None:
     if isinstance(element, javalang.tree.Literal) and isinstance(element.value, str):
-        return element.value.strip('"').strip("'")
+        value = element.value
+        return value[1:-1] if value.startswith('"') and value.endswith('"') else None
+    if isinstance(element, javalang.tree.ElementArrayValue):
+        values = element.values or []
+        # The API represents a single route. Do not silently discard alternatives.
+        return _annotation_text(values[0]) if len(values) == 1 else None
     if isinstance(element, list):
         for pair in element:
             if getattr(pair, "name", None) in {"value", "path"}:
