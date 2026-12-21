@@ -640,7 +640,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
             continue
         if not any(alias.name == "*" for alias in (node.names or [])):
             continue
-        module = node.module or ""
+        module = "." * node.level + (node.module or "")
         if not module:
             continue
         wildcard_imports.append({"target": module, "line": node.lineno, "static": False})
