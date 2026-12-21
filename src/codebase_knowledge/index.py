@@ -31,6 +31,13 @@ ROLE_ANNOTATIONS = {
     "Mapper": "mapper",
     "Configuration": "configuration",
     "Component": "component",
+    "org.springframework.web.bind.annotation.RestController": "controller",
+    "org.springframework.stereotype.Controller": "controller",
+    "org.springframework.stereotype.Service": "service",
+    "org.springframework.stereotype.Repository": "repository",
+    "org.apache.ibatis.annotations.Mapper": "mapper",
+    "org.springframework.context.annotation.Configuration": "configuration",
+    "org.springframework.stereotype.Component": "component",
 }
 
 
@@ -1325,7 +1332,7 @@ def _mapping(method) -> tuple[str | None, str | None]:
         "RequestMapping": "REQUEST",
     }
     for annotation in method.annotations or []:
-        name = _annotation_name(annotation)
+        name = _annotation_name(annotation).removeprefix("org.springframework.web.bind.annotation.")
         if name in http_methods:
             return http_methods[name], _annotation_text(annotation.element)
     return None, None
