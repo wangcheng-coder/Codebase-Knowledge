@@ -807,15 +807,25 @@ class CodeIndex:
         return rows
 
     def _statement_links(self) -> list[dict]:
-        types = {item["name"]: item for item in self.types()}
+        # A MyBatis namespace names a Java type, not the last simple name
+        # encountered across every indexed source language and package.
+        methods_by_namespace = {}
+        for file in self.files:
+            if not file["path"].endswith(".java"):
+                continue
+            package = file.get("package")
+            for item in file.get("types") or []:
+                name = f"{package}.{item['name']}" if package else item["name"]
+                if name in methods_by_namespace:
+                    methods_by_namespace[name] = set()  # ambiguous source roots
+                else:
+                    methods_by_namespace[name] = {m["name"] for m in item["methods"]}
         links = []
         for file in self.files:
             for stmt in file.get("statements") or []:
-                simple = stmt["namespace"].split(".")[-1] if stmt.get("namespace") else ""
-                java = types.get(simple)
-                if not java:
-                    continue
-                if any(method["name"] == stmt["id"] for method in java["methods"]):
+                namespace = stmt.get("namespace") or ""
+                if stmt["id"] in methods_by_namespace.get(namespace, ()):
+                    simple = namespace.rsplit(".", 1)[-1]
                     links.append(_rel(file["path"], f"{simple}.{stmt['id']}", "maps", stmt["id"], stmt["line"], "exact"))
         return links
 
