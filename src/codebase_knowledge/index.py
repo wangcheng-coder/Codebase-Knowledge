@@ -1216,17 +1216,19 @@ class CodeIndex:
         return found
 
     def summary(self) -> dict:
+        types = self.types()
+        relations = self.relations()
         roles: dict[str, int] = {}
-        for item in self.types():
+        for item in types:
             for role in item["roles"]:
                 roles[role] = roles.get(role, 0) + 1
         return {
             "files": len(self.files),
             "parsed_files": sum(1 for file in self.files if file.get("parsed")),
             "parse_errors": len(self.issues),
-            "types": len(self.types()),
-            "exact_relations": len(self.relations("exact")),
-            "inferred_relations": len(self.relations("inferred")),
+            "types": len(types),
+            "exact_relations": sum(row["status"] == "exact" for row in relations),
+            "inferred_relations": sum(row["status"] == "inferred" for row in relations),
             "roles": roles,
         }
 
