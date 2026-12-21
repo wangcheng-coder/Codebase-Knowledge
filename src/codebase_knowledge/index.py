@@ -657,9 +657,13 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
         if _is_python_enum(node):
             members = []
             for stmt in node.body:
-                if not isinstance(stmt, ast.Assign):
+                if isinstance(stmt, ast.Assign):
+                    targets = stmt.targets
+                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                    targets = [stmt.target]
+                else:
                     continue
-                for target in stmt.targets:
+                for target in targets:
                     if isinstance(target, ast.Name) and target.id:
                         members.append({"name": target.id, "line": stmt.lineno, "status": "exact"})
             python_enums.append({"name": node.name, "line": node.lineno, "members": members, "status": "exact"})
