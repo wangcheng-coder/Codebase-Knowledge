@@ -595,6 +595,27 @@ def _is_python_enum(node: ast.ClassDef) -> bool:
     return False
 
 
+def _enum_ignored_names(node: ast.ClassDef) -> set[str]:
+    """Recognize literal Enum._ignore_ declarations without executing source."""
+    ignored = {"_ignore_"}
+    for stmt in node.body:
+        if isinstance(stmt, ast.Assign):
+            targets = stmt.targets
+        elif isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "_ignore_" for t in targets):
+            continue
+        value = stmt.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            ignored.update(value.value.replace(",", " ").split())
+        elif isinstance(value, (ast.List, ast.Tuple)):
+            ignored.update(item.value for item in value.elts
+                           if isinstance(item, ast.Constant) and isinstance(item.value, str))
+    return ignored
+
+
 def _is_protocol(node: ast.ClassDef) -> bool:
     """只认写出来的 Protocol 基类。同名普通类不算。"""
     for base in node.bases:
@@ -655,6 +676,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
                 fields.append({"name": stmt.target.id, "line": stmt.lineno, "status": "exact"})
             protocols.append({"name": node.name, "line": node.lineno, "fields": fields, "status": "exact"})
         if _is_python_enum(node):
+            ignored = _enum_ignored_names(node)
             members = []
             for stmt in node.body:
                 if isinstance(stmt, ast.Assign):
@@ -664,7 +686,7 @@ def parse_python(path: str, source: str) -> tuple[dict, list[dict]]:
                 else:
                     continue
                 for target in targets:
-                    if isinstance(target, ast.Name) and target.id:
+                    if isinstance(target, ast.Name) and target.id not in ignored:
                         members.append({"name": target.id, "line": stmt.lineno, "status": "exact"})
             python_enums.append({"name": node.name, "line": node.lineno, "members": members, "status": "exact"})
         annotations = []
